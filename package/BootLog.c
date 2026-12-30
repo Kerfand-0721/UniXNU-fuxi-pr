@@ -470,6 +470,7 @@ static void fuxi_boot_log_thread(void *arg, wait_result_t wr) {
  * recovery's kernel finds it after a warm reset and shows it as /sys/fs/pstore/console-ramoops. Layout and signature:
  * fs/pstore/ram_core.c struct persistent_ram_buffer. fuxi_ramoops_note writes there alone, for events too frequent for the log.
  */
+extern int vsnprintf(char *str, size_t size, const char *format, va_list ap);
 extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
 extern void (*native_log_tap)(char c) __attribute__((weak_import));
 enum { kRamoopsBase = 0xa7000000u, kRamoopsConsole = 0x200000u, kRamoopsHeader = 12u, kRamoopsSig = 0x43474244u };

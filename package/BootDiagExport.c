@@ -528,6 +528,15 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_soc_sleep, CTLTYPE_STRING | CTLFLAG_RD | CTL
 extern volatile uint64_t sheng_frame_gaps[12] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));      // refreshes shown after the requested time: -2 to 4, unknown
 extern volatile uint32_t native_legacy_timed_present __attribute__((weak_import));
+extern volatile uint64_t native_legacy_frame_log[1024][3] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_frame_log_count __attribute__((weak_import));
+static int unixnu_frame_log SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_legacy_frame_log) return ENOTSUP;
+    return SYSCTL_OUT(req, (const void *)(uintptr_t)native_legacy_frame_log, sizeof(native_legacy_frame_log));
+}
+static const char d_frame_log[] BDE_DC = "The last 1024 frames: accepted, requested and shown time in 24 MHz ticks";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_frame_log, "S", d_frame_log);
 static int unixnu_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&sheng_frame_gaps) return ENOTSUP;
