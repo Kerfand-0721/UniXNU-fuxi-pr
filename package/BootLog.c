@@ -498,6 +498,24 @@ void fuxi_ramoops_note(const char *fmt, ...) {
     line[len] = '\n';
     for (unsigned i = 0; i <= len; ++i) fuxi_ramoops_putc(line[i]);
 }
+/* After a panic: the whole console goes to the log window of the storage too (block kLogPanicFirst on), then a warm restart. */
+extern void (*native_panic_done)(void) __attribute__((weak_import));
+extern void boot_reset_panic_restart(void) __attribute__((weak_import));
+enum { kLogPanicFirst = 1024u };
+static void fuxi_panic_done(void) {
+    static uint32_t once;
+    if (__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
+    if (gRamoops && gChunk && &native_ufs_log_panic && native_ufs_log_panic()) {
+        gRamoops[1] = gRamoopsAt % (kRamoopsConsole - kRamoopsHeader);
+        for (uint32_t block = 0; block < kRamoopsConsole / kLogBlock; block += kLogChunkBlocks) {
+            const volatile uint32_t *from = gRamoops + block * (kLogBlock / 4u);
+            for (uint32_t i = 0; i < kLogChunkBlocks * kLogBlock / 4u; ++i) ((uint32_t *)(void *)gChunk)[i] = from[i];
+            if (!native_ufs_log_write(kLogPanicFirst + block, kLogChunkBlocks, gChunk)) break;
+        }
+        (void)native_ufs_log_sync();
+    }
+    if (&boot_reset_panic_restart) boot_reset_panic_restart();
+}
 static void fuxi_ramoops_start(void) {
     if (!&native_log_tap) return;
     volatile uint32_t *map = (volatile uint32_t *)ml_io_map_wcomb(kRamoopsBase, kRamoopsConsole);
@@ -508,6 +526,7 @@ static void fuxi_ramoops_start(void) {
     gRamoops = map;
     __asm__ volatile("dsb sy" ::: "memory");
     native_log_tap = fuxi_ramoops_putc;
+    if (&native_panic_done) native_panic_done = fuxi_panic_done;
     printf("[fuxi-log] ramoops console at 0x%x\n", (unsigned)kRamoopsBase);
 }
 
