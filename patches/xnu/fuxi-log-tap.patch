@@ -1,0 +1,48 @@
+diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
+--- a/bsd/kern/subr_log.c
++++ b/bsd/kern/subr_log.c
+@@ -548,9 +548,15 @@
+  *		log entries do not end up interspersed due to preemption or
+  *		SMP reentrancy.
+  */
++/* fuxi: a copy of every console and log character for the reserved memory recovery reads as pstore (package/BootLog.c). */
++void (*native_log_tap)(char c) = NULL;
++
+ void
+ log_putc_locked(struct msgbuf *mbp, char c)
+ {
++	if (native_log_tap != NULL) {
++		native_log_tap(c);
++	}
+ 	mbp->msg_bufc[mbp->msg_bufx++] = c;
+ 	if (mbp->msg_bufx >= mbp->msg_size) {
+ 		mbp->msg_bufx = 0;
+diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -921,10 +921,15 @@
+ #if !CONFIG_SPTM
+ #define sptm_serial_putc(c)
+ #endif
++
++extern void (*native_log_tap)(char c);
+ 
+ void
+ consdebug_putc(char c)
+ {
++	if (native_log_tap != NULL) {
++		native_log_tap(c);
++	}
+ 	console_write_char(c);
+ 
+ 	debug_putc(c);
+@@ -941,6 +946,9 @@
+ void
+ consdebug_putc_unbuffered(char c)
+ {
++	if (native_log_tap != NULL) {
++		native_log_tap(c);
++	}
+ 	console_write_unbuffered(c);
+ 
+ 	debug_putc(c);
