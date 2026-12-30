@@ -58,14 +58,13 @@ diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
  void panic_stackshot_release_lock(void);
  extern void PE_panic_hook(const char*);
  extern int sync_internal(void);
-@@ -1695,6 +1697,10 @@
- 	PEHaltRestart(kPEPanicDiagnosticsDone);
+@@ -1643,6 +1645,9 @@
+ 	if (debugger_current_op == DBOP_PANIC ||
+ 	    ((debugger_current_op == DBOP_DEBUGGER) && debugger_is_panic)) {
+ 		PEHaltRestart(kPEPanicDiagnosticsDone);
++		if (native_panic_done != NULL) {
++			native_panic_done();
++		}
+ 	}
  
- #endif /* CONFIG_KDP_INTERACTIVE_DEBUGGING */
-+
-+	if (native_panic_done != NULL) {
-+		native_panic_done();
-+	}
- 
- 	if (!panicDebugging) {
- 		kdp_machine_reboot_type(kPEPanicRestartCPU, debugger_panic_options);
+ 	if (debug_boot_arg & DB_REBOOT_ALWAYS) {
