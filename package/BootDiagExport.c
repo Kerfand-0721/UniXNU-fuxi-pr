@@ -569,7 +569,7 @@ static const char d_prime_rule[] BDE_DC = "Threads that get the prime core: 0 fo
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_prime_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_prime_rule, "I", d_prime_rule);
 static int unixnu_timed_present_control(int set, int value) {
     if (!set) return (int)native_legacy_timed_present;
-    if (value < 0 || value > 1) return -2;
+    if (value < 0 || value > 2) return -2;
     native_legacy_timed_present = (uint32_t)value;
     return 0;
 }
@@ -577,7 +577,7 @@ static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &native_legacy_timed_present ? unixnu_sleep_int(oidp, req, unixnu_timed_present_control) : ENOTSUP;
 }
-static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for (boot argument gop-timed-present)";
+static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for: 0 off, 1 except targets just under a refresh late, 2 all (boot argument gop-timed-present)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);
 extern int sheng_cpufreq_floor_control(int set, int value) __attribute__((weak_import));
 extern int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) __attribute__((weak_import));
