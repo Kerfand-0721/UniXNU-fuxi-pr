@@ -86,6 +86,8 @@ char PE_builtin_boot_args[] =
     "disable-execs=WeatherPoster"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
+#else
+    " gop-timed-present=2"
 #endif
     ;
 
