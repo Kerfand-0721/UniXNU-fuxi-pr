@@ -141,8 +141,9 @@ uint32_t gTestSleeps;
 char gWdtText[96];
 
 constexpr uint32_t kWifiWakeIntid = 32u + 141u;   // PCIe0 msi0 (WifiProbe.cpp)
-// The buttons and the touch screen always; the modem with kern.unixnu_sleep_modem_wake, Wi-Fi with wake on wireless LAN armed.
-uint32_t gWakeSpis[4] = {kSpmiWakeIntid, kTouchWakeIntid};
+constexpr uint32_t kDataWakeIntid = 32u + 432u;   // the IPA's GSI, received mobile data (QcomIpaV55.h QCOM_IPA_V55_GSI_INTID)
+// The buttons and the touch screen always; the modem and its data with kern.unixnu_sleep_modem_wake, Wi-Fi with wake on wireless LAN armed.
+uint32_t gWakeSpis[5] = {kSpmiWakeIntid, kTouchWakeIntid};
 volatile uint32_t gModemWake;
 bool gIpccEntered;
 uint32_t gPowerEdges;                          // fuxi_power_key_edges as the system went to sleep
@@ -223,8 +224,8 @@ int fuxiSleepShouldWake(uint32_t intid) {
         native_sleep_board_stats[5] = native_sleep_board_stats[5] + 1;
         return 0;
     }
-    if (intid == kWifiWakeIntid) {        // in M3 the endpoint raises it only to wake the host
-        gWakeSource = FuxiWakeWifi;
+    if (intid == kWifiWakeIntid || intid == kDataWakeIntid) {   // in M3 the endpoint raises its line only to wake the host
+        gWakeSource = intid == kWifiWakeIntid ? FuxiWakeWifi : FuxiWakeModem;
         native_sleep_board_stats[6] = static_cast<int32_t>(intid);
         return 1;
     }
@@ -349,7 +350,10 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         gPowerEdges = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE);
         quiesceDrivers();
         gFuxiSleepBoard.wake_spi_count = 2;
-        if (gModemWake) gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kIpccWakeIntid;
+        if (gModemWake) {
+            gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kIpccWakeIntid;
+            gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kDataWakeIntid;
+        }
         if (&sheng_wifi_wow_armed && sheng_wifi_wow_armed()) gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kWifiWakeIntid;
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(secondsToWake());
         sheng_sleep_stats[6] = sheng_sleep_stats[6] + 1;
