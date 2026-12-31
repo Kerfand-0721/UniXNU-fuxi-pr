@@ -70,6 +70,7 @@ void qcom_pmic_flash_sleep_quiesce(void) __attribute__((weak_import));
 void qcom_camera_idle(void) __attribute__((weak_import));
 void sheng_wifi_awdl_sleep_quiesce(void) __attribute__((weak_import));
 void sheng_wifi_sleep_radio(int sleeping) __attribute__((weak_import));
+int sheng_wifi_wow_armed(void) __attribute__((weak_import));
 void sheng_bt_sleep_resume(void) __attribute__((weak_import));
 void sheng_bt_sleep_rx_mask(int masked) __attribute__((weak_import));        // BluetoothProbe.cpp
 void sheng_audio_sleep_resume(void) __attribute__((weak_import));            // AudioProbe.cpp
@@ -119,6 +120,7 @@ enum FuxiWakeSource {
     FuxiWakeTouch = 2,
     FuxiWakeAlarm = 3,
     FuxiWakeModem = 4,
+    FuxiWakeWifi = 5,
 };
 
 volatile int gWakeSource = FuxiWakeNone;
@@ -138,8 +140,9 @@ volatile uint32_t gEventSeq, gLastEvent;       // sleep/wake notifications, for 
 uint32_t gTestSleeps;
 char gWdtText[96];
 
-// The modem's line is last: it counts only with kern.unixnu_sleep_modem_wake.
-const uint32_t kFuxiWakeSpis[] = {kSpmiWakeIntid, kTouchWakeIntid, kIpccWakeIntid};
+constexpr uint32_t kWifiWakeIntid = 32u + 141u;   // PCIe0 msi0 (WifiProbe.cpp)
+// The buttons and the touch screen always; the modem with kern.unixnu_sleep_modem_wake, Wi-Fi with wake on wireless LAN armed.
+uint32_t gWakeSpis[4] = {kSpmiWakeIntid, kTouchWakeIntid};
 volatile uint32_t gModemWake;
 bool gIpccEntered;
 uint32_t gPowerEdges;                          // fuxi_power_key_edges as the system went to sleep
@@ -220,6 +223,11 @@ int fuxiSleepShouldWake(uint32_t intid) {
         native_sleep_board_stats[5] = native_sleep_board_stats[5] + 1;
         return 0;
     }
+    if (intid == kWifiWakeIntid) {        // in M3 the endpoint raises it only to wake the host
+        gWakeSource = FuxiWakeWifi;
+        native_sleep_board_stats[6] = static_cast<int32_t>(intid);
+        return 1;
+    }
     if (intid == kSpmiWakeIntid) {
         const int source = fuxi_buttons_sleep_should_wake();
         if (source == FuxiButtonsWakePower) {
@@ -277,8 +285,8 @@ struct armcpu_sleep_board gFuxiSleepBoard = {
     .prepare = fuxiSleepPrepare,
     .should_wake = fuxiSleepShouldWake,
     .restore = fuxiSleepRestore,
-    .wake_spis = kFuxiWakeSpis,
-    .wake_spi_count = sizeof(kFuxiWakeSpis) / sizeof(kFuxiWakeSpis[0]) - 1,
+    .wake_spis = gWakeSpis,
+    .wake_spi_count = 2,
     .tick = fuxiSleepTick,
     .tick_s = 10,
 };
@@ -289,6 +297,7 @@ const char *wakeReasonName(int source) {
     case FuxiWakeTouch: return "fuxi tap-to-wake";
     case FuxiWakeAlarm: return "fuxi alarm";
     case FuxiWakeModem: return "fuxi modem";
+    case FuxiWakeWifi: return "fuxi wifi";
     default: return "fuxi wake";
     }
 }
@@ -338,8 +347,10 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
     switch (message) {
     case kIOMessageSystemWillSleep:
         gPowerEdges = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE);
-        gFuxiSleepBoard.wake_spi_count = sizeof(kFuxiWakeSpis) / sizeof(kFuxiWakeSpis[0]) - (gModemWake ? 0u : 1u);
         quiesceDrivers();
+        gFuxiSleepBoard.wake_spi_count = 2;
+        if (gModemWake) gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kIpccWakeIntid;
+        if (&sheng_wifi_wow_armed && sheng_wifi_wow_armed()) gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kWifiWakeIntid;
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(secondsToWake());
         sheng_sleep_stats[6] = sheng_sleep_stats[6] + 1;
         noteEvent(message);
