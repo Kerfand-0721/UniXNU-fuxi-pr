@@ -1,6 +1,7 @@
 Task demand of the stock scheduler, and the prime core by that demand:
 - Keep every thread's demand as kernel/sched/walt of the stock kernel does (8 ms windows, run time scaled by frequency and
-  capacity, the larger of the last window and the mean of the last five) and publish it per CPU for the frequency driver.
+  capacity, the larger of the last window and the mean of the last five) and publish it per CPU for the frequency driver, with the
+  prediction from the thread's busy buckets.
 - edge-gpu-render-boost=2, the default on iOS: a thread runs on the X3 (CPU 7) once its demand exceeds 95 % of a gold core's
   capacity and until it is below 85 % (sheng_walt_prime_up, sheng_walt_prime_down; 35 and 10 while the user scrolls). 1 keeps the X3 for threads that submit GPU work, 0 gives it to any foreground thread.
 
@@ -84,7 +85,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		return false;
  	}
  	const uint64_t now = mach_absolute_time();
-@@ -341,13 +349,146 @@ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
+@@ -341,13 +349,199 @@ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
  	return false;
  }
  
@@ -116,6 +117,50 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +void sheng_walt_account(thread_t thread, uint64_t now);
 +uint32_t sheng_walt_cpu_task_demand(unsigned int cpu);
 +
++/*
++ * Prediction of the stock kernel (walt.c bucket_increase, busy_to_bucket, get_pred_busy, update_task_pred_demand; the governor's pl=1 in
++ * init.kernel.post_boot-kalama.sh): 16 buckets keep how often a thread's windows were how busy. A window that grows past the prediction goes on
++ * to the next bucket the thread has been in, so a thread whose work comes in bursts has their frequency soon after one starts.
++ */
++static uint16_t
++sheng_walt_predict(thread_t thread, uint32_t util)
++{
++	const uint32_t start = MAX(1, MIN(util >> 6, 15)), above = (uint32_t)thread->th_walt_mask >> start;
++	if (above == 0) {
++		return (uint16_t)util;
++	}
++	const uint32_t bucket = start + (uint32_t)__builtin_ctz(above), low = bucket < 2 ? 0 : bucket << 6, high = (bucket + 1) << 6;
++	uint32_t predicted = util;
++	for (int i = 0; i < SHENG_WALT_HIST; i++) {
++		if (thread->th_walt_hist[i] >= low && thread->th_walt_hist[i] < high) {
++			predicted = thread->th_walt_hist[i];
++			break;
++		}
++	}
++	if (predicted < low) {
++		predicted = (low + high) / 2;
++	}
++	return (uint16_t)MAX(predicted, util);
++}
++
++static void
++sheng_walt_remember(thread_t thread, uint32_t util)
++{
++	const uint32_t bucket = MAX(1, MIN(util >> 6, 15));
++	for (uint32_t i = 0; i < 16; i++) {
++		uint8_t *b = &thread->th_walt_buckets[i];
++		if (i == bucket) {
++			*b = (uint8_t)MIN(255, *b + (*b >= 16 ? 16 : 8));
++			thread->th_walt_mask |= (uint16_t)(1u << i);
++		} else if (*b > 2) {
++			*b -= 2;
++		} else {
++			*b = 0;
++			thread->th_walt_mask &= (uint16_t)~(1u << i);
++		}
++	}
++}
++
 +/* A window of the thread is over: its new demand. */
 +static void
 +sheng_walt_update(thread_t thread, uint64_t window_abs)
@@ -135,6 +180,8 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +	}
 +	const uint32_t mean = sum / SHENG_WALT_HIST, demand = mean > util ? mean : util;
 +	thread->th_walt_demand = (uint16_t)demand;
++	thread->th_walt_pred = sheng_walt_predict(thread, util);
++	sheng_walt_remember(thread, util);
 +	const uint32_t share = os_atomic_load(thread->th_walt_big ? &sheng_walt_prime_down : &sheng_walt_prime_up, relaxed);
 +	thread->th_walt_big = thread->base_pri >= BASEPRI_DEFAULT && demand * 100 > SHENG_WALT_GOLD * share;
 +}
@@ -166,9 +213,16 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +		thread->th_walt_sum += (uint32_t)((end - mark) * scale / 1024);
 +		mark = end;
 +	}
++	const uint32_t so_far = (uint32_t)MIN(1024, (uint64_t)thread->th_walt_sum * 1024 / window_abs);
++	if (so_far > thread->th_walt_pred) {
++		thread->th_walt_pred = sheng_walt_predict(thread, so_far);
++		if (thread->th_walt_window == sheng_walt_cpu[cpu].window && thread->th_walt_pred > sheng_walt_cpu[cpu].now) {
++			os_atomic_store(&sheng_walt_cpu[cpu].now, thread->th_walt_pred, relaxed);
++		}
++	}
 +}
 +
-+/* The highest demand among the threads that ran on a CPU in this window and the one before. */
++/* The highest demand, measured or predicted, among the threads that ran on a CPU in this window and the one before. */
 +uint32_t
 +sheng_walt_cpu_task_demand(unsigned int cpu)
 +{
@@ -213,7 +267,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +		os_atomic_store(&sheng_walt_cpu[cpu].window, window, relaxed);
 +		highest = 0;
 +	}
-+	os_atomic_store(&sheng_walt_cpu[cpu].now, MAX(highest, (uint32_t)thread->th_walt_demand), relaxed);
++	os_atomic_store(&sheng_walt_cpu[cpu].now, MAX(highest, MAX((uint32_t)thread->th_walt_demand, (uint32_t)thread->th_walt_pred)), relaxed);
 +}
 +#endif /* __AMP__ && CONFIG_SCHED_EDGE */
 +
@@ -232,7 +286,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (sheng_edge_gpu_render_boost &&
  	    os_atomic_load(&sheng_gpu_render_max_expire, relaxed) != 0 &&
  	    sheng_sched_tid_is_gpu_render(thread_tid(thread), mach_absolute_time())) {
-@@ -383,6 +524,11 @@ sheng_sched_cpu_running_role(int cpuid)
+@@ -383,6 +577,11 @@ sheng_sched_cpu_running_role(int cpuid)
  void
  sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  {
@@ -244,7 +298,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
  		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], sheng_sched_thread_prime_role(thread), release);
  	}
-@@ -391,6 +537,11 @@ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
+@@ -391,6 +590,11 @@ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  void
  sheng_sched_clear_prime_cpu_role(processor_t processor)
  {
@@ -259,7 +313,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 diff --git a/osfmk/kern/thread.h b/osfmk/kern/thread.h
 --- a/osfmk/kern/thread.h
 +++ b/osfmk/kern/thread.h
-@@ -435,6 +435,13 @@ struct thread {
+@@ -435,6 +435,16 @@ struct thread {
  #if CONFIG_SCHED_EDGE
  	bool            th_bound_pset_enqueued;
  	bool            th_sheng_prime_runq_enqueued;
@@ -267,6 +321,9 @@ diff --git a/osfmk/kern/thread.h b/osfmk/kern/thread.h
 +	uint8_t         th_walt_at;
 +	uint16_t        th_walt_demand;         /* 0 to 1024, the prime core at its highest frequency */
 +	uint16_t        th_walt_hist[5];
++	uint16_t        th_walt_pred;           /* predicted demand (sheng_walt_predict) */
++	uint16_t        th_walt_mask;           /* buckets in use */
++	uint8_t         th_walt_buckets[16];
 +	uint32_t        th_walt_sum;            /* scaled run time of the window th_walt_window */
 +	uint64_t        th_walt_window;
 +	uint64_t        th_walt_mark;           /* accounted up to here while running */
