@@ -629,6 +629,16 @@ static int unixnu_gpu_clocks SYSCTL_HANDLER_ARGS {
 }
 static const char d_gpu_clocks[] BDE_DC = "GPU since the last read: mean MHz, busy per mille, mean MHz while busy, busy us; boosts for late frames since boot";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_clocks, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_clocks, "A", d_gpu_clocks);
+extern int coachz_baseband_services_text(char *out, size_t capacity) __attribute__((weak_import));
+static int unixnu_modem_services SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char out[512] = {0};
+    if (!&coachz_baseband_services_text) return ENOTSUP;
+    (void)coachz_baseband_services_text(out, sizeof out);
+    return SYSCTL_OUT(req, out, strlen(out) + 1);
+}
+static const char d_modem_services[] BDE_DC = "QMI services the modem announced (service:instance, hex)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_modem_services, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_modem_services, "A", d_modem_services);
 static const char d_gpu_level[] BDE_DC = "GPU level held for a measurement (0 governor, 1 to 8 for 220 to 680 MHz)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_level, "I", d_gpu_level);
 
