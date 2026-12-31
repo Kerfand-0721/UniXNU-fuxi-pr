@@ -26,11 +26,13 @@
 @protocol MachListener
 - (id)initWithMachServiceName:(NSString *)name;
 @end
+@interface NSXPCConnection (Entitlement)
+- (id)valueForEntitlement:(NSString *)name;
+@end
 @protocol GPSXPCProtocol                                            /* CoreGPS.framework */
 - (void)onData:(NSData *)data;
 @end
 
-enum { kLocationd = 205 };                                          /* _locationd */
 enum { kStart = 1, kStop = 2, kInjectPosition = 8, kInjectTime = 9, kExit = 36 };                    /* proto.gpsd.Request.Type */
 enum { kPvtm = 1, kStopCompleted = 20, kStartCompleted = 22 };                                        /* proto.gpsd.Indication.Type */
 enum { kSuccess = 1, kUnavailable = 8, kFailed = 9 };                                   /* proto.gnss.Result */
@@ -313,7 +315,7 @@ static void record(const uint8_t *p, size_t n)
 @implementation GnssService
 - (BOOL)listener:(__unused NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection
 {
-    if (connection.effectiveUserIdentifier != kLocationd) return NO;
+    if (![[connection valueForEntitlement:@"com.apple.gpsd"] isEqual:@YES]) return NO;     /* as gpsd does */
     connection.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(GPSXPCProtocol)];
     connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(GPSXPCProtocol)];
     connection.exportedObject = self;
