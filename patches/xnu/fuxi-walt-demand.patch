@@ -2,7 +2,7 @@ Task demand of the stock scheduler, and the prime core by that demand:
 - Keep every thread's demand as kernel/sched/walt of the stock kernel does (8 ms windows, run time scaled by frequency and
   capacity, the larger of the last window and the mean of the last five) and publish it per CPU for the frequency driver.
 - edge-gpu-render-boost=2, the default on iOS: a thread runs on the X3 (CPU 7) once its demand exceeds 95 % of a gold core's
-  capacity and until it is below 85 %. 1 keeps the X3 for threads that submit GPU work, 0 gives it to any foreground thread.
+  capacity and until it is below 85 % (sheng_walt_prime_up, sheng_walt_prime_down; 35 and 10 while the user scrolls). 1 keeps the X3 for threads that submit GPU work, 0 gives it to any foreground thread.
 
 diff --git a/osfmk/kern/priority.c b/osfmk/kern/priority.c
 --- a/osfmk/kern/priority.c
@@ -84,7 +84,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		return false;
  	}
  	const uint64_t now = mach_absolute_time();
-@@ -341,13 +349,143 @@ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
+@@ -341,13 +349,146 @@ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
  	return false;
  }
  
@@ -104,6 +104,9 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +#define SHENG_WALT_GOLD         856
 +/* A CPU's capacity at the frequency it runs, kept by the CPU frequency driver. */
 +uint32_t sheng_walt_cpu_scale[SHENG_WALT_CPUS] = {280, 280, 280, 856, 856, 856, 856, 1024};
++/* Shares of a gold core's capacity above which a thread moves to the prime core and below which it goes back, in percent. The CPU frequency
++ * driver lowers them while the user scrolls. */
++uint32_t sheng_walt_prime_up = 95, sheng_walt_prime_down = 85;
 +static struct {
 +	uint64_t window;
 +	uint32_t now, before;
@@ -132,8 +135,8 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +	}
 +	const uint32_t mean = sum / SHENG_WALT_HIST, demand = mean > util ? mean : util;
 +	thread->th_walt_demand = (uint16_t)demand;
-+	thread->th_walt_big = thread->base_pri >= BASEPRI_DEFAULT &&
-+	    demand * (thread->th_walt_big ? 1205 : 1078) > SHENG_WALT_GOLD * 1024;
++	const uint32_t share = os_atomic_load(thread->th_walt_big ? &sheng_walt_prime_down : &sheng_walt_prime_up, relaxed);
++	thread->th_walt_big = thread->base_pri >= BASEPRI_DEFAULT && demand * 100 > SHENG_WALT_GOLD * share;
 +}
 +
 +/* Account the current thread's run time since the last call. Called at splsched. */
@@ -229,7 +232,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (sheng_edge_gpu_render_boost &&
  	    os_atomic_load(&sheng_gpu_render_max_expire, relaxed) != 0 &&
  	    sheng_sched_tid_is_gpu_render(thread_tid(thread), mach_absolute_time())) {
-@@ -383,6 +521,11 @@ sheng_sched_cpu_running_role(int cpuid)
+@@ -383,6 +524,11 @@ sheng_sched_cpu_running_role(int cpuid)
  void
  sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  {
@@ -241,7 +244,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
  		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], sheng_sched_thread_prime_role(thread), release);
  	}
-@@ -391,6 +534,11 @@ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
+@@ -391,6 +537,11 @@ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  void
  sheng_sched_clear_prime_cpu_role(processor_t processor)
  {

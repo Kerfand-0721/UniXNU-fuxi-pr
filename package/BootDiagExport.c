@@ -585,6 +585,13 @@ static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &sheng_cpufreq_floor_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_floor_control) : ENOTSUP;
 }
+extern int sheng_cpufreq_scroll_control(int set, int value) __attribute__((weak_import));
+static int unixnu_scroll_hint SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &sheng_cpufreq_scroll_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_scroll_control) : ENOTSUP;
+}
+static const char d_scroll_hint[] BDE_DC = "A touch starts the stock scroll hint: minimum clocks and a low bar for the prime core until frames stop";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_scroll_hint, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_scroll_hint, "I", d_scroll_hint);
 static const char d_cpu_floor[] BDE_DC = "Lowest CPU frequency in MHz held for a measurement (0 governor)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_floor, "I", d_cpu_floor);
 static int unixnu_cpu_clocks SYSCTL_HANDLER_ARGS {
