@@ -12,6 +12,7 @@
 #include <sys/queue.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <sys/vnode.h>
 #include <kern/kalloc.h>
 #include <kern/locks.h>
 #include <libkern/OSAtomic.h>
