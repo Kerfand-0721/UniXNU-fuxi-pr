@@ -491,8 +491,8 @@ def build_gnss_daemon(device, work, pagesize):
     run('xcrun', 'clang',
         '-target', 'arm64e-apple-ios27.0',
         '-isysroot', sdk,
-        '-O2', '-g0', '-Wall', '-Wextra', '-Werror',
-        str(device / 'package/fuxi-gpsd.c'),
+        '-O2', '-g0', '-Wall', '-Wextra', '-Werror', '-fobjc-arc', '-framework', 'Foundation',
+        str(device / 'package/fuxi-gpsd.m'),
         '-o', str(binary))
     binary.chmod(0o755)
     ent = stage / 'entitlements.plist'
@@ -627,7 +627,7 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'package/fuxi-logdump.m',
         device / 'package/fuxi-sh.m',
         device / 'package/fuxi-camera-caps.m',
-        device / 'package/fuxi-gpsd.c',
+        device / 'package/fuxi-gpsd.m',
         device / 'package/FuxiGnss.h',
         device / 'drivers/AppleAuthStore',
         device / 'drivers/QcomSdx70Baseband/userspace',

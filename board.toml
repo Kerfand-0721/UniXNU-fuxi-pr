@@ -170,6 +170,9 @@ text_fixups = [
   # (freezer_app_ranking_model.mlmodelc absent on 24A446), branch to clean epilogue 0x1000b78e0 instead of
   # passing nil to +[NSURL fileURLWithPath:] (restores functional dasd under lite=0 & fixes Preferences XPC hang).
   "dasd,b7748,400200b4,c00c00b4",
+  # V57AP (24A446) locationd, choice of the GNSS backend by model: an iPhone 17 goes to Apple's PDS service in the modem, which Qualcomm's own modem
+  # firmware does not have. The test for com.apple.gpsd models -> yes at this one place, so locationd uses fuxi-gpsd (package/fuxi-gpsd.m).
+  "locationd,176e0dc,9674a897,20008052",
   # V57AP (24A446) WeatherUI -[MetalDeviceInfo supportXR10ForDevice:] & -[MetalDeviceInfo supportXR10]:
   # hardcoded mov w0, #1; ret -> mov w0, #0; ret so WeatherUI uses native sRGB (Adreno 740 has no HW XR10).
   "dyld_shared_cache_arm64e.28,39663e8,20008052,00008052",

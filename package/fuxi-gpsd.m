@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-/* The GNSS daemon of a phone whose receiver is in the modem: Mach service com.apple.gpsd, which locationd uses on an iPhone 17, on the modem's QMI
- * location service (/dev/fuxi_gnss, FuxiGnss.c).
+/* The GNSS daemon of a phone whose receiver is in the modem: Mach service com.apple.gpsd on the modem's QMI location service (/dev/fuxi_gnss,
+ * FuxiGnss.c). board.toml text_fixups makes locationd use this service; an iPhone 17's own path is Apple's PDS service, which only Apple's modem
+ * firmware has.
  *
- * locationd sends proto.gpsd.Request in an XPC dictionary under "gpsdRequest"; every request is answered with a Response under "gpsdResponse", and
- * fixes and the end of START and STOP go out as Indications under "gpsdIndication". Field numbers and meanings are those of gpsd in 24A446, QMI
- * numbers those of Qualcomm's location_service_v02.h.
+ * locationd talks to it through CoreGPS.framework: NSXPC with onData: in both directions, proto.gpsd.Request one way, proto.gpsd.Indication the other.
+ * Field numbers and meanings are those of gpsd in 24A446, QMI numbers those of Qualcomm's location_service_v02.h.
  *
  * The receiver runs between START and STOP only. Outside a session no event is registered with the modem, so it never wakes the phone. Fixes come by
  * themselves once a second; this process sleeps in between. */
+#import <Foundation/Foundation.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -19,16 +20,20 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include <xpc/xpc.h>
 #include "FuxiGnss.h"
 
 /* The iOS SDK marks the call unavailable to apps; daemons use it. */
-extern xpc_connection_t machService(const char *, dispatch_queue_t, uint64_t) __asm__("_xpc_connection_create_mach_service");
+@protocol MachListener
+- (id)initWithMachServiceName:(NSString *)name;
+@end
+@protocol GPSXPCProtocol                                            /* CoreGPS.framework */
+- (void)onData:(NSData *)data;
+@end
 
 enum { kLocationd = 205 };                                          /* _locationd */
 enum { kStart = 1, kStop = 2, kInjectPosition = 8, kInjectTime = 9, kExit = 36 };                    /* proto.gpsd.Request.Type */
 enum { kPvtm = 1, kStopCompleted = 20, kStartCompleted = 22 };                                        /* proto.gpsd.Indication.Type */
-enum { kSuccess = 1, kInvalid = 5, kUnavailable = 8, kFailed = 9 };                                   /* proto.gnss.Result */
+enum { kSuccess = 1, kUnavailable = 8, kFailed = 9 };                                   /* proto.gnss.Result */
 enum { kRegEvents = 0x21, kLocStart = 0x22, kLocStop = 0x23, kPositionReport = 0x24, kLocInjectTime = 0x38, kLocInjectPosition = 0x39, kLocMode = 0x4a };
 enum { kRequestFlag = 0, kResponseFlag = 2, kIndicationFlag = 4 };                                    /* QMI message flags */
 enum { kMaskPosition = 1, kPeriodic = 1, kAccuracyHigh = 3, kIntermediateOff = 2, kStandalone = 4, kSessionSuccess = 0,
@@ -36,7 +41,7 @@ enum { kMaskPosition = 1, kPeriodic = 1, kAccuracyHigh = 3, kIntermediateOff = 2
 
 static os_log_t gLog;
 static dispatch_queue_t gQueue;
-static xpc_connection_t gClient;
+static NSXPCConnection *gClient;
 static int gDevice = -1;
 static uint16_t gTransaction;
 static bool gUp, gRunning;
@@ -119,25 +124,17 @@ static const uint8_t *find(const uint8_t *p, const uint8_t *end, uint8_t type, s
 
 /* ---- to locationd ---- */
 static uint64_t continuousNs(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
-static void sendData(const char *key, const struct buf *m)
+static void indicate(const struct buf *m)
 {
     if (!gClient) return;
-    xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_data(d, key, m->b, m->n);
-    xpc_connection_send_message(gClient, d);
-    xpc_release(d);
-}
-static void respond(uint64_t type, unsigned result)
-{
-    struct buf m = {.n = 0};
-    pbInt(&m, 1, type); pbInt(&m, 2, continuousNs()); pbInt(&m, 3, result);
-    sendData("gpsdResponse", &m);
+    [(id<GPSXPCProtocol>)[gClient remoteObjectProxyWithErrorHandler:^(NSError *error) { os_log_error(gLog, "send: %{public}@", error); }]
+        onData:[NSData dataWithBytes:m->b length:m->n]];
 }
 static void completed(unsigned type, unsigned result)
 {
     struct buf m = {.n = 0};
     pbInt(&m, 1, type); pbInt(&m, 3, continuousNs()); pbInt(&m, type, result);   /* 20 stop_status, 22 start_status */
-    sendData("gpsdIndication", &m);
+    indicate(&m);
 }
 
 /* One position report of the running session. */
@@ -197,7 +194,7 @@ static void position(const uint8_t *p, const uint8_t *end)
 
     pbMessage(&fix, 1, &time); pbMessage(&fix, 2, &place); pbMessage(&fix, 3, &speed);
     pbInt(&m, 1, kPvtm); pbInt(&m, 3, now); pbMessage(&m, 4, &fix);
-    sendData("gpsdIndication", &m);
+    indicate(&m);
 }
 
 /* ---- the session ---- */
@@ -262,28 +259,23 @@ static void request(const uint8_t *p, size_t n)
     os_log(gLog, "request %{public}llu, running %{public}d, service %{public}d", type, gRunning, gUp);
     switch (type) {
     case kStart:
-        respond(type, kSuccess);
         gRunning = true;
         if (!gUp || !begin()) completed(kStartCompleted, kUnavailable);
         return;
     case kStop:
-        respond(type, kSuccess);
         gRunning = false;
         if (!gUp || !end()) completed(kStopCompleted, kSuccess);
         return;
     case kInjectPosition: injectPosition(&place); break;
     case kInjectTime: injectTime(&when); break;
-    case kExit: respond(type, kSuccess); exit(0);
-    case 0: respond(type, kInvalid); return;
+    case kExit: exit(0);
     default: break;
     }
-    respond(type, kSuccess);
 }
 static void dropClient(void)
 {
     if (!gClient) return;
-    xpc_release(gClient);
-    gClient = NULL;
+    gClient = nil;
     if (gRunning) { gRunning = false; (void)end(); }
 }
 
@@ -316,29 +308,39 @@ static void record(const uint8_t *p, size_t n)
     if (gUp && gRunning) (void)begin();     /* the modem restarted under a session */
 }
 
+@interface GnssService : NSObject <NSXPCListenerDelegate, GPSXPCProtocol>
+@end
+@implementation GnssService
+- (BOOL)listener:(__unused NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection
+{
+    if (connection.effectiveUserIdentifier != kLocationd) return NO;
+    connection.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(GPSXPCProtocol)];
+    connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(GPSXPCProtocol)];
+    connection.exportedObject = self;
+    __weak NSXPCConnection *peer = connection;
+    connection.invalidationHandler = ^{ dispatch_async(gQueue, ^{ if (gClient == peer) dropClient(); }); };
+    dispatch_sync(gQueue, ^{ dropClient(); gClient = connection; });
+    [connection resume];
+    return YES;
+}
+- (void)onData:(NSData *)data
+{
+    dispatch_sync(gQueue, ^{ request(data.bytes, data.length); });
+}
+@end
+
 int main(void)
 {
     gLog = os_log_create("org.unixnu.fuxi", "gpsd");
     gQueue = dispatch_queue_create("gpsd", DISPATCH_QUEUE_SERIAL);
     gDevice = open("/dev/fuxi_gnss", O_RDWR | O_CLOEXEC);
     if (gDevice < 0) os_log_error(gLog, "/dev/fuxi_gnss: %{public}s", strerror(errno));
-    xpc_connection_t listener = machService("com.apple.gpsd", gQueue, XPC_CONNECTION_MACH_SERVICE_LISTENER);
-    xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
-        if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
-        if (xpc_connection_get_euid(peer) != kLocationd) { xpc_connection_cancel(peer); return; }
-        dropClient();
-        gClient = xpc_retain(peer);
-        xpc_connection_set_target_queue(peer, gQueue);
-        xpc_connection_set_event_handler(peer, ^(xpc_object_t event) {
-            if (xpc_get_type(event) == XPC_TYPE_DICTIONARY) {
-                size_t n = 0;
-                const void *data = xpc_dictionary_get_data(event, "gpsdRequest", &n);
-                if (data) request(data, n);
-            } else if (peer == gClient) dropClient();
-        });
-        xpc_connection_resume(peer);
-    });
-    xpc_connection_resume(listener);
+    static GnssService *service;       /* the listener does not keep its delegate */
+    static NSXPCListener *listener;
+    service = [GnssService new];
+    listener = (NSXPCListener *)[(id<MachListener>)[NSXPCListener alloc] initWithMachServiceName:@"com.apple.gpsd"];
+    listener.delegate = service;
+    [listener resume];
     if (gDevice >= 0) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         for (;;) {
             uint8_t *b = malloc(20480);
