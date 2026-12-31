@@ -6,7 +6,10 @@ Task demand of the stock scheduler, and the prime core by that demand:
   capacity and until it is below 85 % (sheng_walt_prime_up, sheng_walt_prime_down; 35 and 10 while the user scrolls). 1 keeps the X3 for threads that submit GPU work, 0 gives it to any foreground thread.
 - A tick every 4 ms on every CPU that runs a thread, as the stock kernel's: it brings the thread's demand up to date, and a thread the gold
   cores cannot carry goes to the idle X3 while it runs instead of at the end of its quantum.
-- CoreAnimation tells the kernel when each app and the compositor start and finish a frame and when it is due (work interval instances 6 to 8).
+- CoreAnimation tells the kernel when each app starts and finishes a frame and when it is due (work interval instances 6 to 8).
+  The share of its time a frame took, as a peak over the recent frames, is a demand of the thread as well: it decides the core and the
+  frequency, so an app with expensive frames has the X3 at the clock they need and one with light frames is not raised.
+- CoreAnimation tells the kernel when each app starts and finishes a frame and when it is due (work interval instances 6 to 8).
   The share of its time a frame took, as a peak over the recent frames, is a demand of the thread as well: it decides the core and the
   frequency, so an app with expensive frames has the X3 at the clock they need and one with light frames is not raised.
 
@@ -162,7 +165,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		return false;
  	}
  	const uint64_t now = mach_absolute_time();
-@@ -341,13 +350,277 @@
+@@ -341,13 +350,280 @@
  	return false;
  }
  
@@ -372,10 +375,13 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +#endif /* __AMP__ && CONFIG_SCHED_EDGE */
 +
 +/*
-+ * Start or end of a frame's work on the current thread, as CoreAnimation reports it for every app and for the compositor
-+ * (work_interval_instance_start, _finish) with the time the work must be done by. Apple's performance controller sets the core and the
-+ * frequency by it. Here the run time a frame took, as a share of the time it had, is a demand of the thread next to the measured one: its peak
-+ * over the recent frames, so the next expensive frame finds the frequency it needs. Android does the same with its performance hint sessions.
++ * Start or end of a frame's work on the current thread, as CoreAnimation reports it for every app (work_interval_instance_start, _finish) with
++ * the time the work must be done by. Apple's performance controller sets the core and the frequency by it. Here the run time a frame took, as a
++ * share of the time it had, is a demand of the thread next to the measured one: its peak over the recent frames, so the next expensive frame
++ * finds the frequency it needs. Android does the same with its performance hint sessions.
++ *
++ * The compositor reports its frames too, with a deadline further away. It is left to its measured demand: it runs in every refresh, and on the
++ * prime core it would take that core from the app's main thread.
 + */
 +void
 +sheng_walt_frame(__unused bool done, __unused uint64_t start, __unused uint64_t deadline, __unused uint32_t create_flags)
@@ -383,7 +389,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +#if __AMP__ && CONFIG_SCHED_EDGE
 +	const uint32_t type = create_flags & WORK_INTERVAL_TYPE_MASK;
 +	thread_t self = current_thread();
-+	if (type != WORK_INTERVAL_TYPE_CA_CLIENT && type != WORK_INTERVAL_TYPE_CA_RENDER_SERVER) {
++	if (type != WORK_INTERVAL_TYPE_CA_CLIENT) {
 +		return;
 +	}
 +	const spl_t s = splsched();
@@ -441,7 +447,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (sheng_edge_gpu_render_boost &&
  	    os_atomic_load(&sheng_gpu_render_max_expire, relaxed) != 0 &&
  	    sheng_sched_tid_is_gpu_render(thread_tid(thread), mach_absolute_time())) {
-@@ -383,6 +656,11 @@
+@@ -383,6 +659,11 @@
  void
  sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  {
@@ -453,7 +459,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
  		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], sheng_sched_thread_prime_role(thread), release);
  	}
-@@ -391,6 +669,11 @@
+@@ -391,6 +672,11 @@
  void
  sheng_sched_clear_prime_cpu_role(processor_t processor)
  {
@@ -465,7 +471,17 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
  		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], 0u, release);
  	}
-@@ -4139,6 +4422,7 @@
+@@ -442,6 +728,9 @@
+ 		return PROCESSOR_NULL;
+ 	}
+ 	const uint32_t running_role = os_atomic_load(&sheng_cpu_running_role[sheng_edge_prime_cpu], acquire);
++	if (sheng_edge_gpu_render_boost == 2 && running_role >= 3u) {
++		return PROCESSOR_NULL;          /* a thread that needs the core has it; a gold core for the other one */
++	}
+ 	const bool strictly_higher = (prime_proc->current_pri < thread->sched_pri);
+ 	const bool role_takeover = (prime_proc->current_pri == thread->sched_pri && running_role < thread_prime_role);
+ 	const bool render_takeover = (thread_prime_role >= 3u && running_role < 3u &&
+@@ -4139,6 +4428,7 @@
  
  		running_timer_setup(processor, RUNNING_TIMER_QUANTUM, self,
  		    processor->quantum_end, processor->last_dispatch);
@@ -473,7 +489,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		if (was_idle) {
  			/*
  			 * kperf's running timer is active whenever the idle thread for a
-@@ -6390,6 +6674,43 @@
+@@ -6390,6 +6680,43 @@
  	thread_unlock(thread);
  
  	KDBG_RELEASE(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_PREEMPT_TIMER_ACTIVE), preempt);
