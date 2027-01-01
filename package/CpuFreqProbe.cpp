@@ -301,8 +301,8 @@ constexpr int32_t kThermalNone = THERMAL_NONE;
 // and MASTER_LLCC to SLAVE_EBI1). dcvs_icc.c commit_icc_freq votes the frequency times qcom,bus-width as peak bandwidth.
 constexpr uint32_t kDdrBytes = 4, kLlccBytes = 16;
 struct MemVote {
-    struct fuxi_icc_path *ddr, *llcc;
-    uint32_t ddrKHz, llccKHz, sends, fails;
+    struct fuxi_icc_path *ddr, *llcc, *qos;
+    uint32_t ddrKHz, llccKHz, ddrQos, sends, fails;
 };
 MemVote gMemVote;
 
@@ -453,6 +453,12 @@ void initMemVote() {
     if (!gMemBcmEnabled || gMemVote.ddr) return;
     gMemVote.ddr = fuxi_icc_get("memlat-ddr", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY);
     gMemVote.llcc = fuxi_icc_get("memlat-llcc", FUXI_ICC_MASTER_APPSS_PROC, FUXI_ICC_SLAVE_LLCC, FUXI_ICC_TAG_ACTIVE_ONLY);
+    gMemVote.qos = fuxi_icc_get("memlat-ddrqos", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY | FUXI_ICC_TAG_PERF_MODE);
+}
+
+// The DDRQOS client (dcvs_icc.c): frequency 0 or 1 times bus width 1.
+void applyDdrQos(uint32_t on) {
+    if (on != gMemVote.ddrQos && !fuxi_icc_set_bw(gMemVote.qos, 0, on)) gMemVote.ddrQos = on;
 }
 
 // The CPUs' request for the DDR and LLCC frequency; 0 drops it.
@@ -607,6 +613,7 @@ void quiesceForSleep() {
     IOLockUnlock(gLock);
     if (gMemVote.ddr) {
         lockMemBcm();
+        applyDdrQos(0);
         if (gMemVote.ddrKHz || gMemVote.llccKHz) (void)applyMemVote(0, 0);
         unlockMemBcm();
         IOLockLock(gLock);
@@ -662,7 +669,7 @@ void governorThread(void *, wait_result_t) {
     uint32_t full[3] = {}, late[3] = {};
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
     bool active = false, wasSleeping = false;
-    uint64_t memDownNs = 0;
+    uint64_t memDownNs = 0, memQosNs = 0;
     ShengThermalBoostSnapshot tsnap = {};
     bool haveTsnap = false;
     fuxi_skin_state skinSt = {};
@@ -931,6 +938,9 @@ void governorThread(void *, wait_result_t) {
             const uint32_t ddrUp = ddr > gMemVote.ddrKHz ? ddr : gMemVote.ddrKHz;
             const uint32_t llccUp = llcc > gMemVote.llccKHz ? llcc : gMemVote.llccKHz;
             const bool lower = ddr < gMemVote.ddrKHz || llcc < gMemVote.llccKHz;
+            if (memWant.ddr_qos) applyDdrQos(1);
+            memQosNs = memWant.ddr_qos ? 0 : memQosNs + ns;
+            if (gMemVote.ddrQos && memQosNs >= FUXI_MEM_DOWN_HOLD_NS) applyDdrQos(0);
             memDownNs = lower ? memDownNs + ns : 0;
             if (lower && memDownNs >= FUXI_MEM_DOWN_HOLD_NS) {
                 if (applyMemVote(ddr, llcc)) memDownNs = 0;

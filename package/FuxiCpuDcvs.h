@@ -60,14 +60,26 @@ static inline uint32_t fuxi_memlat_lookup(const struct fuxi_memlat_row *rows, un
 }
 #define FUXI_MEMLAT(table, cpu_khz) fuxi_memlat_lookup(table, (unsigned)(sizeof(table) / sizeof((table)[0])), cpu_khz)
 
-struct fuxi_mem_request { uint32_t l3_khz, llcc_khz, ddr_khz; };
+struct fuxi_mem_request { uint32_t l3_khz, llcc_khz, ddr_khz, ddr_qos; };
+
+/* [boot] init.kernel.post_boot-kalama.sh, DDR prime monitor: freq_scale_pct 25 between 1500 and 2726 MHz. memlat.c
+ * calculate_mon_sampling_freq raises the effective frequency by up to that share, the more the fewer instructions run per miss; without that
+ * count the whole share applies.
+ * DDRQOS prime-latfloor ([dt] kalama-v2.dtsi, ipm_ceil 25000): above 2054.4 MHz the memory controller serves the CPU with low latency. */
+enum { FUXI_DDR_SCALE_PCT = 25, FUXI_DDR_SCALE_FLOOR_KHZ = 1500000, FUXI_DDR_SCALE_CEIL_KHZ = 2726000, FUXI_DDRQOS_KHZ = 2054400 };
 
 /* Raise the request to what one CPU of the domain asks for at this effective frequency. */
 static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, uint32_t cpu_khz)
 {
     const uint32_t l3 = domain ? FUXI_MEMLAT(fuxi_memlat_l3_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_l3_silver, cpu_khz);
     const uint32_t llcc = domain ? FUXI_MEMLAT(fuxi_memlat_llcc_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_llcc_silver, cpu_khz);
-    const uint32_t ddr = domain ? FUXI_MEMLAT(fuxi_memlat_ddr_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_ddr_silver, cpu_khz);
+    uint32_t scaled = cpu_khz;
+    if (domain == 2u && cpu_khz > FUXI_DDR_SCALE_FLOOR_KHZ && cpu_khz < FUXI_DDR_SCALE_CEIL_KHZ) {
+        scaled += cpu_khz / 100u * FUXI_DDR_SCALE_PCT;
+        if (scaled > FUXI_DDR_SCALE_CEIL_KHZ) scaled = FUXI_DDR_SCALE_CEIL_KHZ;
+    }
+    const uint32_t ddr = domain ? FUXI_MEMLAT(fuxi_memlat_ddr_gold, scaled) : FUXI_MEMLAT(fuxi_memlat_ddr_silver, scaled);
+    if (domain == 2u && cpu_khz > FUXI_DDRQOS_KHZ) r->ddr_qos = 1;
     if (l3 > r->l3_khz) r->l3_khz = l3;
     if (llcc > r->llcc_khz) r->llcc_khz = llcc;
     if (ddr > r->ddr_khz) r->ddr_khz = ddr;
