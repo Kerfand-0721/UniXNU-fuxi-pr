@@ -215,6 +215,7 @@ kernel_args = [
   "native-source-storage=1",
   "native-ufs-root=1",
   "data-persist=2",
+  "platform-sleep=1",
   "-apfs_shared_datavolume",
   "smp=1",
   "armcpu-spi-ipi=1",
