@@ -226,6 +226,45 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc_client, CTLTYPE_STRING | CTLFLAG_RW | CT
 static const char d_icc[] BDE_DC = "Bus bandwidth clients and the votes of the bus clock managers";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_icc, "A", d_icc);
 
+/* The performance counters of one thread (XNU sched_prim.c sheng_pmu_switch). "<thread id> <event 1> ... <event 6>" starts a count, "0"
+ * ends it; reading gives one line per kind of core that the thread ran on: time in ns, cycles, the six events. */
+extern volatile uint64_t sheng_pmu_thread __attribute__((weak_import)), sheng_pmu_sum[3][8];
+extern volatile uint32_t sheng_pmu_event[6];
+static int unixnu_pmu SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    char text[640] = "";
+    if (!&sheng_pmu_thread) return ENOTSUP;
+    size_t n = 0;
+    static const char *const kCore[] = {"silver", "gold", "prime"};
+    for (unsigned c = 0; c < 3; ++c) {
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(sheng_pmu_sum[c][0], &ns);
+        if (ns && n < sizeof text) n += (size_t)scnprintf(text + n, sizeof text - n, "%s %llu %llu %llu %llu %llu %llu %llu %llu\n", kCore[c], ns, sheng_pmu_sum[c][1],
+            sheng_pmu_sum[c][2], sheng_pmu_sum[c][3], sheng_pmu_sum[c][4], sheng_pmu_sum[c][5], sheng_pmu_sum[c][6], sheng_pmu_sum[c][7]);
+    }
+    int error = sysctl_handle_string(oidp, text, sizeof text, req);
+    if (error || !req->newptr) return error;
+    error = unixnu_require_root(req);
+    if (error) return error;
+    uint64_t v[7] = {0};
+    const char *p = text;
+    for (unsigned i = 0; i < 7 && *p; ++i) {
+        char *end = NULL;
+        v[i] = strtouq(p, &end, 0);
+        if (end == p) break;
+        for (p = end; *p == ' '; ++p) {}
+    }
+    sheng_pmu_thread = 0;
+    IOSleep(20);
+    if (!v[0]) return 0;
+    for (unsigned c = 0; c < 3; ++c) for (unsigned i = 0; i < 8; ++i) sheng_pmu_sum[c][i] = 0;
+    for (unsigned i = 0; i < 6; ++i) sheng_pmu_event[i] = (uint32_t)v[i + 1];
+    sheng_pmu_thread = v[0];
+    return 0;
+}
+static const char d_pmu[] BDE_DC = "Performance counters of one thread: write its id and six events, read the sums";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_pmu, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_pmu, "A", d_pmu);
+
 extern size_t fuxi_mm_rail_text(char *out, size_t capacity) __attribute__((weak_import));
 static int unixnu_mm SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)

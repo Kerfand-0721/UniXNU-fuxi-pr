@@ -12,6 +12,9 @@ Task demand of the stock scheduler, and the prime core by that demand:
   The share of its time a frame took, as a peak over the recent frames, is a demand of the thread as well: it decides the core and the
   frequency, so an app with expensive frames has the X3 at the clock they need and one with light frames is not raised.
 - An app that comes to the front calls the frequency driver's launch boost.
+- CoreAnimation tells the kernel when each app and the compositor start and finish a frame and when it is due (work interval instances 6 to 8).
+  The share of its time a frame took, as a peak over the recent frames, is a demand of the thread as well: it decides the core and the
+  frequency, so an app with expensive frames has the X3 at the clock they need and one with light frames is not raised.
 
 diff --git a/bsd/kern/sys_work_interval.c b/bsd/kern/sys_work_interval.c
 --- a/bsd/kern/sys_work_interval.c
@@ -165,7 +168,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		return false;
  	}
  	const uint64_t now = mach_absolute_time();
-@@ -341,13 +350,329 @@
+@@ -341,13 +350,396 @@
  	return false;
  }
  
@@ -358,6 +361,72 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +	return seen == window ? MAX(now, before) : seen + 1 == window ? now : 0;
 +}
 +
++/*
++ * What one thread does with its cycles: the performance counters of the core it runs on, added up between its context switches
++ * (kern.unixnu_pmu). Off until a thread is named. An idle core may lose the registers, so they are set up again when found cleared.
++ */
++#define SHENG_PMU_EVENTS 6
++volatile uint64_t sheng_pmu_thread;
++volatile uint32_t sheng_pmu_event[SHENG_PMU_EVENTS];
++volatile uint64_t sheng_pmu_sum[3][SHENG_PMU_EVENTS + 2];        /* silver, gold, prime: time, cycles, events */
++static uint64_t sheng_pmu_start[SHENG_WALT_CPUS][SHENG_PMU_EVENTS + 2];
++static bool sheng_pmu_on[SHENG_WALT_CPUS];
++
++static void
++sheng_pmu_read(uint64_t *v, uint64_t now)
++{
++	v[0] = now;
++	__builtin_arm_isb(0xf);
++	v[1] = __builtin_arm_rsr64("PMCCNTR_EL0");
++	v[2] = __builtin_arm_rsr64("PMEVCNTR0_EL0");
++	v[3] = __builtin_arm_rsr64("PMEVCNTR1_EL0");
++	v[4] = __builtin_arm_rsr64("PMEVCNTR2_EL0");
++	v[5] = __builtin_arm_rsr64("PMEVCNTR3_EL0");
++	v[6] = __builtin_arm_rsr64("PMEVCNTR4_EL0");
++	v[7] = __builtin_arm_rsr64("PMEVCNTR5_EL0");
++}
++
++static void
++sheng_pmu_setup(void)
++{
++	const uint64_t mask = 1ull << 31 | ((1ull << SHENG_PMU_EVENTS) - 1);
++	__builtin_arm_wsr64("PMEVTYPER0_EL0", sheng_pmu_event[0]);
++	__builtin_arm_wsr64("PMEVTYPER1_EL0", sheng_pmu_event[1]);
++	__builtin_arm_wsr64("PMEVTYPER2_EL0", sheng_pmu_event[2]);
++	__builtin_arm_wsr64("PMEVTYPER3_EL0", sheng_pmu_event[3]);
++	__builtin_arm_wsr64("PMEVTYPER4_EL0", sheng_pmu_event[4]);
++	__builtin_arm_wsr64("PMEVTYPER5_EL0", sheng_pmu_event[5]);
++	__builtin_arm_wsr64("PMCCFILTR_EL0", 0);
++	__builtin_arm_wsr64("PMCNTENSET_EL0", mask);
++	__builtin_arm_wsr64("PMCR_EL0", (__builtin_arm_rsr64("PMCR_EL0") & ~(1ull << 3)) | 1ull << 6 | 1);     /* E, LC, no divider */
++	__builtin_arm_isb(0xf);
++}
++
++static void
++sheng_pmu_switch(int cpu, thread_t from, thread_t to, uint64_t now)
++{
++	const uint64_t want = sheng_pmu_thread;
++	if (want == 0 || cpu < 0 || cpu >= SHENG_WALT_CPUS) {
++		return;
++	}
++	uint64_t v[SHENG_PMU_EVENTS + 2];
++	if (sheng_pmu_on[cpu]) {
++		sheng_pmu_on[cpu] = false;
++		if (from->thread_id == want && (__builtin_arm_rsr64("PMCR_EL0") & 1)) {
++			volatile uint64_t *sum = sheng_pmu_sum[cpu < 3 ? 0 : cpu < 7 ? 1 : 2];
++			sheng_pmu_read(v, now);
++			for (unsigned i = 0; i < SHENG_PMU_EVENTS + 2; i++) {
++				sum[i] += i < 2 ? v[i] - sheng_pmu_start[cpu][i] : (uint32_t)(v[i] - sheng_pmu_start[cpu][i]);
++			}
++		}
++	}
++	if (to->thread_id == want && (__builtin_arm_rsr64("PMCR_EL0") >> 11 & 0x1f) >= SHENG_PMU_EVENTS) {
++		sheng_pmu_setup();
++		sheng_pmu_read(sheng_pmu_start[cpu], now);
++		sheng_pmu_on[cpu] = true;
++	}
++}
++
 +/* The current CPU goes on with this thread. */
 +static void
 +sheng_walt_switch(processor_t processor, thread_t thread)
@@ -373,6 +442,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +		return;         /* before the clock runs */
 +	}
 +	if (thread != self) {
++		sheng_pmu_switch(cpu, self, thread, now);
 +		thread->th_walt_mark = now;
 +		const uint64_t window = now / sheng_walt_window_abs;
 +		if (thread->th_walt_window != window) {
@@ -496,7 +566,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (sheng_edge_gpu_render_boost &&
  	    os_atomic_load(&sheng_gpu_render_max_expire, relaxed) != 0 &&
  	    sheng_sched_tid_is_gpu_render(thread_tid(thread), mach_absolute_time())) {
-@@ -383,6 +708,11 @@
+@@ -383,6 +775,11 @@
  void
  sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
  {
@@ -508,7 +578,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
  		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], sheng_sched_thread_prime_role(thread), release);
  	}
-@@ -391,6 +721,11 @@
+@@ -391,6 +788,11 @@
  void
  sheng_sched_clear_prime_cpu_role(processor_t processor)
  {
@@ -520,7 +590,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
  		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], 0u, release);
  	}
-@@ -413,6 +748,15 @@
+@@ -413,6 +815,15 @@
  	       sheng_sched_has_active_gpu_render();
  }
  
@@ -536,7 +606,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  /* Attempt to take over busy Prime X3 (CPU 7) for a role >= 2 thread (active GPU renderer / UI critical)
   * when CPU 7 is running a strictly lower-priority or equal-priority lower-role non-RT thread. */
  static inline processor_t
-@@ -442,6 +786,9 @@
+@@ -442,6 +853,9 @@
  		return PROCESSOR_NULL;
  	}
  	const uint32_t running_role = os_atomic_load(&sheng_cpu_running_role[sheng_edge_prime_cpu], acquire);
@@ -546,7 +616,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  	const bool strictly_higher = (prime_proc->current_pri < thread->sched_pri);
  	const bool role_takeover = (prime_proc->current_pri == thread->sched_pri && running_role < thread_prime_role);
  	const bool render_takeover = (thread_prime_role >= 3u && running_role < 3u &&
-@@ -4139,6 +4486,7 @@
+@@ -4139,6 +4553,7 @@
  
  		running_timer_setup(processor, RUNNING_TIMER_QUANTUM, self,
  		    processor->quantum_end, processor->last_dispatch);
@@ -554,7 +624,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		if (was_idle) {
  			/*
  			 * kperf's running timer is active whenever the idle thread for a
-@@ -5494,7 +5842,7 @@
+@@ -5494,7 +5909,7 @@
  								}
  							}
  							if (processor->cpu_id == sheng_edge_prime_cpu &&
@@ -563,7 +633,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  							     (prime_reserved && ((idle_map & ~prime_bit) != 0 || thread->sched_pri > BASEPRI_FOREGROUND)))) {
  								processor = PROCESSOR_NULL;
  								break;
-@@ -5587,6 +5935,10 @@
+@@ -5587,6 +6002,10 @@
  				return prime_proc;
  			}
  		}
@@ -574,7 +644,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		/* R9: If Prime X3 is briefly idle while Gold cores are busy with lower-priority work,
  		 * steer WindowServer/AboveUI (> FG) to preempt Gold A715 instead of landing on CPU 7. */
  		if (prime_reserved && thread->sched_pri > BASEPRI_FOREGROUND &&
-@@ -5692,6 +6044,11 @@
+@@ -5692,6 +6111,11 @@
  		}
  #endif
  
@@ -586,7 +656,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		active_map = bit_ror64(active_map, (pset->last_chosen + 1));
  		for (int rotid = lsb_first(active_map); rotid >= 0; rotid = lsb_next(active_map, rotid)) {
  			cpuid = ((rotid + pset->last_chosen + 1) & 63);
-@@ -6390,6 +6747,53 @@
+@@ -6390,6 +6814,53 @@
  	thread_unlock(thread);
  
  	KDBG_RELEASE(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_PREEMPT_TIMER_ACTIVE), preempt);
