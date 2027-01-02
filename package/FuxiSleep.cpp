@@ -3,14 +3,17 @@
 // platform-sleep=1. The secondary cores go off with PSCI CPU_OFF and the boot core waits, interrupts masked, for a wake source:
 // - the SPMI interrupt line (PDC pin 1 -> SPI 481, INTID 513): the power key and the PMK8550 RTC alarm (FuxiButtonProbe.cpp);
 // - the touch controller's line (TLMM GPIO 25 -> SPI 208, INTID 240);
-// - the modem's doorbells (IPCC, SPI 229, INTID 261), with kern.unixnu_sleep_modem_wake=1;
+// - the modem's doorbells (IPCC, SPI 229, INTID 261) for calls, messages and registration, and the IPA's interrupt (SPI 432) for received
+//   mobile data, unless kern.unixnu_sleep_modem_wake=0;
+// - PCIe0's line (SPI 141) for a frame to this station over wireless LAN (WifiNet.cpp wow_sleep);
 // - ArmCpu's wake-after timer (CNTV).
 // The RTC alarm is armed in every sleep that has a time to end at: an alarm the system scheduled (powerd's WakeByCalendarDate and
 // its kin, as Linux's alarmtimer arms the RTC for suspend) or a test's limit. It runs in the PMIC, so it also ends a sleep whose
 // power state stops the core's own timer (local-timer-stop, kalama.dtsi idle-states).
 //
-// platform-sleep=1 alone holds the system awake (arm64_platform_sleep_allowed, patches/xnu/fuxi-platform-sleep.patch) and offers the
-// tests below. platform-sleep-auto=1, or kern.unixnu_sleep_auto=1 at run time, lets iOS sleep by itself.
+// iOS sleeps by itself: backboardd gives the system a second after the screen went dark and nothing holds a power assertion. powerd does not
+// allow it while a USB host is on the cable (its boot-arg enable-acsleep lifts that). platform-sleep-auto=0, or kern.unixnu_sleep_auto=0 at run
+// time, holds the system awake (arm64_platform_sleep_allowed, patches/xnu/fuxi-platform-sleep.patch) and leaves only the tests below.
 //
 // Tests, kern.unixnu_sleep_test=<stage>, each allowed only after the one before it passed in this boot; kern.unixnu_sleep_after sets
 // the seconds (default 15, 5 to 20):
@@ -127,7 +130,7 @@ enum FuxiWakeSource {
 
 volatile int gWakeSource = FuxiWakeNone;
 uint32_t gBaseAfter;                    // platform-sleep-wake-after=<seconds>
-volatile uint32_t gAuto;
+volatile uint32_t gAuto = 1;
 // The counter at which an alarm scheduled by the system is due, 0 none: calendar alarms and the relative debug wake.
 constexpr unsigned kAlarmKeys = 4;
 volatile uint64_t gAlarmDue[kAlarmKeys];
@@ -146,7 +149,7 @@ constexpr uint32_t kWifiWakeIntid = 32u + 141u;   // PCIe0 msi0 (WifiProbe.cpp)
 constexpr uint32_t kDataWakeIntid = 32u + 432u;   // the IPA's GSI, received mobile data (QcomIpaV55.h QCOM_IPA_V55_GSI_INTID)
 // The buttons and the touch screen always; the modem and its data with kern.unixnu_sleep_modem_wake, Wi-Fi with wake on wireless LAN armed.
 uint32_t gWakeSpis[5] = {kSpmiWakeIntid, kTouchWakeIntid};
-volatile uint32_t gModemWake;
+volatile uint32_t gModemWake = 1;
 bool gIpccEntered;
 uint32_t gPowerEdges;                          // fuxi_power_key_edges as the system went to sleep
 volatile uint32_t *gRsc;                       // the RSC of the application processor, mapped by a test in a shared state

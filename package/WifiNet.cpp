@@ -2449,7 +2449,7 @@ extern "C" void fuxi_wifi_display_power(bool on) {
 // Wi-Fi across a system sleep, kern.unixnu_wifi_sleep_off: 0 associated and idle, 1 radio off, 2 also MHI M3, 3 associated in MHI M3 with wake on
 // wireless LAN.
 extern "C" int sheng_wifi_wow_armed(void) { return gSleepWow; }
-extern "C" { volatile uint32_t sheng_wifi_sleep_off_enabled; }
+extern "C" { volatile uint32_t sheng_wifi_sleep_off_enabled = 3; }
 extern "C" void sheng_wifi_sleep_radio(int sleeping) {
   const bool on = !sleeping;
   const uint32_t level = __atomic_load_n(&sheng_wifi_sleep_off_enabled, __ATOMIC_ACQUIRE);
