@@ -543,6 +543,13 @@ void setLevel(unsigned d, unsigned at) {
 // window's limit; the next window decides anew from the same demand. Runs in the scheduler, so no lock: gRaised carries the level to the loop.
 volatile uint32_t gLimitAt[3];     // the last window's highest level, plus one; 0 while the loop does not run
 volatile uint32_t gRaised[3];      // level written here since the last window, plus one
+// The L3 goes up together with the prime core, to the level of the memory latency table for that frequency: the code of an app's frame comes
+// from there, and the loop would raise it only after a window in which the core was busy. The loop lowers it again.
+void raiseL3(uint32_t cpuKHz) {
+    if (!gL3.va || gL3.voted < 0 || !gL3Levels.count) return;
+    const uint32_t khz = FUXI_MEMLAT(fuxi_memlat_l3_gold, cpuKHz);
+    if (khz > gL3.votedKHz) setL3Level(levelFor(gL3Levels, khz));
+}
 void walt_raise(unsigned int cpu, uint32_t demand) {
     if (cpu >= kCpus) return;
     const unsigned d = (unsigned)kCpuDomain[cpu];
@@ -553,6 +560,7 @@ void walt_raise(unsigned int cpu, uint32_t demand) {
     const uint32_t task = fuxi_walt_task_khz(d, demand, l.khz[l.count - 1]);
     unsigned want = levelFor(l, task + task / 4u);
     if (want > limit - 1u) want = limit - 1u;
+    if (d == 2u) raiseL3(l.khz[want]);
     if (l.khz[want] <= w.votedKHz) return;
     wr32(w.va, kRegPerfState, l.index[want]);
     if (rd32(w.va, kRegDcvsCtrl) & 1)
