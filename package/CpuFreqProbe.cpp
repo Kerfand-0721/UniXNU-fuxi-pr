@@ -828,6 +828,10 @@ void governorThread(void *, wait_result_t) {
             for (unsigned d = 0; d < 2u; ++d)
                 if (busy[d] >= 500u && domainKHz[d] && domainKHz[d] < UINT32_MAX - domainKHz[d] / 6u)
                     domainKHz[d] += domainKHz[d] / 6u;
+            if (memWant.l3_khz < FUXI_LAUNCH_L3_KHZ) memWant.l3_khz = FUXI_LAUNCH_L3_KHZ;
+            if (memWant.llcc_khz < FUXI_LAUNCH_LLCC_KHZ) memWant.llcc_khz = FUXI_LAUNCH_LLCC_KHZ;
+            if (memWant.ddr_khz < 4224000u) memWant.ddr_khz = 4224000u;
+            memWant.ddr_qos = 1;
         }
         if (scrolling && memWant.l3_khz < FUXI_TOUCH_L3_KHZ) memWant.l3_khz = FUXI_TOUCH_L3_KHZ;
         if (launching) {
