@@ -800,8 +800,11 @@ void governorThread(void *, wait_result_t) {
         uint32_t domainKHz[3] = {};
         fuxi_mem_request memWant = {};
         uint64_t goldLoad = 0;
+        unsigned d1HotCores = 0, activeCores = 0;
         for (unsigned c = 0; c < kCpus; ++c) {
             const unsigned d = (unsigned)kCpuDomain[c];
+            if (cpuBusy[c] >= 500u) ++activeCores;
+            if (d == 1u && cpuBusy[c] >= 650u) ++d1HotCores;
             const uint32_t ranKHz = ready[d] ? gLevels[d].khz[cur[d]] : 0u;
             uint32_t demand = fuxi_walt_demand(&walt[c], cpuBusy[c], ranKHz);
             if (&sheng_walt_cpu_task_demand && ready[d]) {
@@ -884,8 +887,9 @@ void governorThread(void *, wait_result_t) {
                     fullState[d] += stateKHz / 1000;
                 }
             }
-            // The limits: low power mode, the case temperature, the DDR temperature.
+            // The limits: low power mode, the case temperature, the DDR temperature, and shared VDD_APC1 LMh anti-clipping.
             unsigned maxAt = l.count - 1;
+            if (d == 2u && l.hasBoost && l.count >= 2 && d1HotCores >= 2u && maxAt > l.count - 2) maxAt = l.count - 2;
             if (policy.max_khz[d]) maxAt = levelUnder(l, policy.max_khz[d]);
             if (skinKHz[d]) {const unsigned at = levelUnder(l, skinKHz[d]); if (at < maxAt) maxAt = at;}
             if (d > 0 && ddrHotSt.steps) {
