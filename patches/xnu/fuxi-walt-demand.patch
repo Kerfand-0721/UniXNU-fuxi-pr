@@ -193,8 +193,8 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +uint32_t sheng_walt_cpu_scale[SHENG_WALT_CPUS] = {280, 280, 280, 856, 856, 856, 856, 1024};
 +/* Shares of a gold core's capacity above which a thread moves to the prime core and below which it goes back, in percent. The CPU frequency
 + * driver lowers them while the user scrolls. */
-+#define SHENG_WALT_UP           95U
-+#define SHENG_WALT_DOWN         85U
++#define SHENG_WALT_UP           72U
++#define SHENG_WALT_DOWN         60U
 +uint32_t sheng_walt_prime_up = SHENG_WALT_UP, sheng_walt_prime_down = SHENG_WALT_DOWN;
 +uint32_t sheng_walt_frame_prime = 1;    /* threads that build frames run on the prime core (kern.unixnu_frame_prime) */
 +static struct {
@@ -282,7 +282,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +	const uint32_t share = thread->th_walt_frame_peak != 0 ?
 +	    os_atomic_load(thread->th_walt_big ? &sheng_walt_prime_down : &sheng_walt_prime_up, relaxed) :
 +	    thread->th_walt_big ? SHENG_WALT_DOWN : SHENG_WALT_UP;
-+	const uint32_t demand = MAX(thread->th_walt_demand, thread->th_walt_frame_peak);
++	const uint32_t demand = MAX(MAX(thread->th_walt_demand, thread->th_walt_pred), thread->th_walt_frame_peak);
 +	thread->th_walt_big = thread->base_pri >= BASEPRI_DEFAULT && (frames || demand * 100 > SHENG_WALT_GOLD * share);
 +}
 +
@@ -684,7 +684,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		active_map = bit_ror64(active_map, (pset->last_chosen + 1));
  		for (int rotid = lsb_first(active_map); rotid >= 0; rotid = lsb_next(active_map, rotid)) {
  			cpuid = ((rotid + pset->last_chosen + 1) & 63);
-@@ -6390,6 +6839,45 @@
+@@ -6390,6 +6839,51 @@
  	thread_unlock(thread);
  
  	KDBG_RELEASE(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_PREEMPT_TIMER_ACTIVE), preempt);
@@ -705,6 +705,12 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +	thread_t thread = current_thread();
 +	thread_lock(thread);
 +	sheng_walt_account(thread, mach_absolute_time());
++	if (sheng_walt_window_abs != 0 && !thread->th_walt_big && thread->base_pri >= BASEPRI_DEFAULT) {
++		const uint32_t so_far = (uint32_t)MIN(1024, (uint64_t)thread->th_walt_sum * 1024 / sheng_walt_window_abs);
++		if (so_far * 200u > SHENG_WALT_GOLD * SHENG_WALT_UP) {
++			thread->th_walt_big = true;
++		}
++	}
 +	if (thread->th_walt_frame_length != 0) {        /* a frame that already takes longer than the recent ones */
 +		const uint32_t share = (uint32_t)MIN(1024, (uint64_t)thread->th_walt_frame_sum * 1024 / thread->th_walt_frame_length);
 +		if (share > thread->th_walt_frame_peak) {
