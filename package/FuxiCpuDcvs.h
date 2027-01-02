@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* CPU, L3, LLCC and DDR frequency tables of the Xiaomi 13 (fuxi, SM8550 v2) stock software, and the arithmetic that uses them.
+/* CPU frequency tables of the Xiaomi 13 (fuxi, SM8550 v2) stock software, and the arithmetic that uses them.
  * Sources:
  *   [dt]  MiCode Xiaomi_Kernel_OpenSource fuxi device tree, qcom/kalama.dtsi and qcom/kalama-v2.dtsi; the DTB in vendor_boot.img of
  *         OS2.0.203.0.VMCCNXM has the same values.
@@ -20,74 +20,6 @@
 
 /* Frequency domains: 0 silver (CPU 0 to 2, A510), 1 gold (CPU 3 to 6, A715 and A710), 2 prime (CPU 7, X3). */
 enum { FUXI_CPU_DOMAINS = 3 };
-
-/* L3, LLCC and DDR frequency for a CPU's effective frequency, the cpufreq-memfreq tables of [dt] kalama-v2.dtsi qcom_memlat.
- * [src] drivers/soc/qcom/dcvs/memlat.c: the effective frequency is the CPU's cycles over the sampling time (calculate_sampling_stats),
- * and the first row whose CPU frequency is not below it applies (cpufreq_to_memfreq). The driver takes a CPU into account when its
- * instructions per cache miss are at most the monitor's ipm_ceil; without that count here every CPU is, which gives the highest
- * frequency the driver could ask for. */
-struct fuxi_memlat_row { uint32_t cpu_khz, mem_khz; };
-
-static const struct fuxi_memlat_row fuxi_memlat_l3_silver[] FUXI_DCVS_RO_CONST = {
-    { 307200, 307200 }, { 441600, 384000 }, { 556800, 499200 }, { 787200, 729600 }, { 902400, 844800 }, { 1017600, 940800 },
-    { 1113600, 1056000 }, { 1228800, 1152000 }, { 1344000, 1267200 }, { 1555200, 1478400 }, { 1900800, 1689600 }, { 2016000, 1804800 },
-};
-static const struct fuxi_memlat_row fuxi_memlat_l3_gold[] FUXI_DCVS_RO_CONST = {
-    { 499200, 307200 }, { 614400, 499200 }, { 940800, 729600 }, { 1171200, 940800 }, { 1401600, 1056000 }, { 1651200, 1267200 },
-    { 2054400, 1478400 }, { 2803200, 1689600 }, { 3398400, 1804800 },
-};
-static const struct fuxi_memlat_row fuxi_memlat_llcc_silver[] FUXI_DCVS_RO_CONST = {
-    { 902400, 300000 }, { 1555200, 466000 }, { 2016000, 600000 },
-};
-static const struct fuxi_memlat_row fuxi_memlat_llcc_gold[] FUXI_DCVS_RO_CONST = {
-    { 614400, 300000 }, { 1171200, 466000 }, { 1401600, 600000 }, { 1920000, 806000 }, { 2726400, 933000 }, { 3398400, 1066000 },
-};
-static const struct fuxi_memlat_row fuxi_memlat_ddr_silver[] FUXI_DCVS_RO_CONST = {
-    { 1113600, 547000 }, { 1555200, 768000 }, { 2016000, 1555000 },
-};
-static const struct fuxi_memlat_row fuxi_memlat_ddr_gold[] FUXI_DCVS_RO_CONST = {
-    { 614400, 547000 }, { 940800, 768000 }, { 1171200, 1555000 }, { 1401600, 1708000 }, { 1920000, 2736000 }, { 2726400, 3686000 },
-    { 3398400, 4224000 },
-};
-/* The lowest row of the LLCC and DDR tables, voted while nothing asks for more ([src] memlat.c mon_min_freq). */
-enum { FUXI_LLCC_MIN_KHZ = 300000, FUXI_DDR_MIN_KHZ = 547000 };
-
-static inline uint32_t fuxi_memlat_lookup(const struct fuxi_memlat_row *rows, unsigned count, uint32_t cpu_khz)
-{
-    unsigned i = 0;
-    while (i + 1u < count && rows[i].cpu_khz < cpu_khz) ++i;
-    return rows[i].mem_khz;
-}
-#define FUXI_MEMLAT(table, cpu_khz) fuxi_memlat_lookup(table, (unsigned)(sizeof(table) / sizeof((table)[0])), cpu_khz)
-
-struct fuxi_mem_request { uint32_t l3_khz, llcc_khz, ddr_khz, ddr_qos; };
-
-/* [boot] init.kernel.post_boot-kalama.sh, DDR prime monitor: freq_scale_pct 25 between 1500 and 2726 MHz. memlat.c
- * calculate_mon_sampling_freq raises the effective frequency by up to that share, the more the fewer instructions run per miss; without that
- * count the whole share applies.
- * DDRQOS prime-latfloor ([dt] kalama-v2.dtsi, ipm_ceil 25000): above 2054.4 MHz the memory controller serves the CPU with low latency. */
-enum { FUXI_DDR_SCALE_PCT = 25, FUXI_DDR_SCALE_FLOOR_KHZ = 1500000, FUXI_DDR_SCALE_CEIL_KHZ = 2726000, FUXI_DDRQOS_KHZ = 2054400 };
-
-/* Raise the request to what one CPU of the domain asks for at this effective frequency. */
-static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, uint32_t cpu_khz)
-{
-    const uint32_t l3 = domain ? FUXI_MEMLAT(fuxi_memlat_l3_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_l3_silver, cpu_khz);
-    const uint32_t llcc = domain ? FUXI_MEMLAT(fuxi_memlat_llcc_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_llcc_silver, cpu_khz);
-    uint32_t scaled = cpu_khz;
-    if (domain == 2u && cpu_khz > FUXI_DDR_SCALE_FLOOR_KHZ && cpu_khz < FUXI_DDR_SCALE_CEIL_KHZ) {
-        scaled += cpu_khz / 100u * FUXI_DDR_SCALE_PCT;
-        if (scaled > FUXI_DDR_SCALE_CEIL_KHZ) scaled = FUXI_DDR_SCALE_CEIL_KHZ;
-    }
-    const uint32_t ddr = domain ? FUXI_MEMLAT(fuxi_memlat_ddr_gold, scaled) : FUXI_MEMLAT(fuxi_memlat_ddr_silver, scaled);
-    if (domain == 2u && cpu_khz > FUXI_DDRQOS_KHZ) r->ddr_qos = 1;
-    if (l3 > r->l3_khz) r->l3_khz = l3;
-    if (llcc > r->llcc_khz) r->llcc_khz = llcc;
-    if (ddr > r->ddr_khz) r->ddr_khz = ddr;
-}
-
-/* A lower LLCC or DDR vote goes out once the higher one was not asked for this long (window_ms of the bandwidth monitors, stock
- * vendor/bin/init.kernel.post_boot-kalama.sh). */
-#define FUXI_MEM_DOWN_HOLD_NS UINT64_C(40000000)
 
 /* No temperature reading (THERMAL_NONE of ThermalProbe.h). */
 #define FUXI_TEMP_NONE INT32_MIN
@@ -210,7 +142,7 @@ enum { FUXI_XO_PAUSE_CPUS = 0xf8 };
 /* [dt] kalama-thermal.dtsi ddr zone, 90 C: the gold and prime limits go down one frequency per sample while the temperature rises and
  * back up one per sample while it falls below the trip ([src] drivers/thermal/gov_step_wise.c get_target_state), and DDR stays at
  * 2092.8 MHz or more (ddr_cdev state 5; [src] drivers/thermal/qcom/ddr_cdev.c votes it as a minimum). */
-enum { FUXI_DDR_HOT_MC = 90000, FUXI_DDR_HOT_KHZ = 2092800 };
+enum { FUXI_DDR_HOT_MC = 90000 };
 struct fuxi_ddr_hot_state { int32_t last_mc; uint32_t sample; uint8_t steps, hot, seen; };
 static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t sample, int32_t mem_mc, unsigned max_steps)
 {
@@ -252,15 +184,15 @@ static const uint32_t fuxi_walt_rtg_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = {
 /* [perf] Id 0x1094 Type 120: the silver minimum while the display runs at 120 Hz. */
 enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
 /* Touch. [boot] input_boost_freq, silver only, for input_boost_ms after the event; [perf] Id 0x1080 Type 1 Fps 120, the scroll hint:
- * minimum frequencies, the L3 minimum, and the shares of a gold core's capacity at which a task moves to the prime core and back
+ * minimum frequencies, and the shares of a gold core's capacity at which a task moves to the prime core and back
  * (SCHED_UP_DOWN_MIGRATE 0x0023000A). The hint lasts until the list comes to rest. Nothing announces a scroll here: a touch starts one, and it goes
  * on while frames follow each other, for at most FUXI_SCROLL_MAX_MS after the last touch. */
-enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_TOUCH_L3_KHZ = 864000, FUXI_SCROLL_MAX_MS = 5000 };
+enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_SCROLL_MAX_MS = 5000 };
 enum { FUXI_PRIME_UP = 95, FUXI_PRIME_DOWN = 85, FUXI_SCROLL_PRIME_UP = 0x23, FUXI_SCROLL_PRIME_DOWN = 0x0a };
 static const uint32_t fuxi_touch_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1228800, 1000000, 1000000 };
 static const uint32_t fuxi_scroll_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1100000, 1000000, 1000000 };
-/* [perf] Id 0x1081 Type 1, an app is launched: every CPU, L3, LLCC and DDR at their highest. */
-enum { FUXI_LAUNCH_BOOST_MS = 2000, FUXI_LAUNCH_L3_KHZ = 1804800, FUXI_LAUNCH_LLCC_KHZ = 1066000, FUXI_LAUNCH_DDR_KHZ = 4200000 };
+/* [perf] Id 0x1081 Type 1, an app is launched: every CPU at its highest. */
+enum { FUXI_LAUNCH_BOOST_MS = 2000 };
 /* [boot] sched_ed_boost, in percent; [src] cpufreq_walt.c NL_RATIO. */
 enum { FUXI_WALT_ED_BOOST_PCT = 10, FUXI_WALT_NEW_LOAD_PCT = 75 };
 /* [boot] powerkey_input_boost_freq and _ms. */
