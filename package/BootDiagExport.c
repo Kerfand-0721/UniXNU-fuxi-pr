@@ -699,6 +699,25 @@ static int unixnu_mem_floor SYSCTL_HANDLER_ARGS {
 }
 static const char d_mem_floor[] BDE_DC = "Held at their highest for a measurement: 1 the L3, 2 LLCC and DDR, 3 all";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mem_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_mem_floor, "I", d_mem_floor);
+extern int native_adreno_peek_oldest(uint64_t iova, uint32_t *out, uint32_t count) __attribute__((weak_import));
+static int unixnu_gpu_peek SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_adreno_peek_oldest) return ENOTSUP;
+    uint64_t at = 0;
+    uint32_t words[128];
+    int error = req->newptr ? SYSCTL_IN(req, &at, sizeof at) : 0;
+    for (size_t left = req->oldptr ? req->oldlen / 4 : 0; !error && left;) {
+        const uint32_t n = left < 128 ? (uint32_t)left : 128;
+        if (native_adreno_peek_oldest(at, words, n)) return EFAULT;
+        error = SYSCTL_OUT(req, words, n * 4ul);
+        if (!at) break;
+        at += n * 4ul;
+        left -= n;
+    }
+    return error;
+}
+static const char d_gpu_peek[] BDE_DC = "GPU memory of the oldest unfinished job: write the address, read the words (address 0: process, fence, ring words)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_peek, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_peek, "S", d_gpu_peek);
 extern int sheng_cpufreq_scroll_control(int set, int value) __attribute__((weak_import));
 static int unixnu_scroll_hint SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
