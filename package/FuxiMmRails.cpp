@@ -26,7 +26,7 @@ constexpr uint64_t kCmdDbSize = 0x20000ull;
 constexpr uint32_t kRscTcsOffset = 0xd00u;
 constexpr unsigned kOwnedTcs = 2u;       // Shared under AppsSmmuLock with CpuFreq/Audio/SDX70
 // RPMH_REGULATOR_LEVEL_*
-constexpr uint32_t kLevelRetention = 16u, kLevelLowSvs = 64u, kLevelSvs = 128u, kLevelSvsL1 = 192u, kLevelNominal = 256u;
+constexpr uint32_t kLevelRetention = 16u, kLevelMinSvs = 48u, kLevelLowSvs = 64u, kLevelSvs = 128u, kLevelSvsL1 = 192u, kLevelNominal = 256u;
 
 struct MmWindow {
     IOMemoryMap *map;
@@ -44,6 +44,7 @@ struct MmRailsCtx {
     QcomRpmhResource mmcx, mxc;
     uint32_t idleLevel;          // what the display alone asked of mmcx.lvl last, 0 before
     bool initialized;
+    bool cameraTop;              // cam_cc_titan_top_gdsc is on: the camera driver turns it on once and leaves it on
     FuxiMmRailState state;
 } gMm;
 
@@ -218,12 +219,14 @@ uint32_t displayLevel() {
     const uint32_t pll = c.vcoKhz <= 615000 ? kLevelLowSvs : c.vcoKhz <= 1100000 ? kLevelSvs : c.vcoKhz <= 1600000 ? kLevelSvsL1 : kLevelNominal;
     return core > pll ? core : pll;
 }
-// Without a camera or video client: mmcx.lvl for the display, mxc.lvl, which it does not use, at its lowest level; mmcx.lvl first, as a
-// rail goes down before the one that feeds it. On: both back up.
+// Without a camera or video client: mmcx.lvl for the display; mxc.lvl, which it does not use, at its lowest level, or at the one
+// that the camera's top power domain needs while it is on (parent-supply VDD_MM_MXC_VOTER_LEVEL, kalama.dtsi and
+// kalama-regulators.dtsi: below it the domain loses its state). mmcx.lvl first, as a rail goes down before the one that feeds it.
+// On: both back up.
 bool voteIdleLocked(bool idle) {
     const uint32_t level = idle ? displayLevel() : kLevelNominal;
     uint32_t mmcx = 0, mxc = 0;
-    if (qcom_rpmh_level_index(&gMm.mmcx, level, &mmcx) || qcom_rpmh_level_index(&gMm.mxc, idle ? kLevelRetention : kLevelNominal, &mxc)) return false;
+    if (qcom_rpmh_level_index(&gMm.mmcx, level, &mmcx) || qcom_rpmh_level_index(&gMm.mxc, !idle ? kLevelNominal : gMm.cameraTop ? kLevelMinSvs : kLevelRetention, &mxc)) return false;
     const bool ok = idle ? sendActiveOneLocked(gMm.mmcxAddr, mmcx) && sendActiveOneLocked(gMm.mxcAddr, mxc)
                          : sendActiveOneLocked(gMm.mxcAddr, mxc) && sendActiveOneLocked(gMm.mmcxAddr, mmcx);
     gMm.idleLevel = idle && ok ? level : 0;
@@ -386,6 +389,7 @@ static int railsOn(uint32_t client_bit, bool writeMm1) {
     if (!guard.ready()) return -EBUSY;
     const int plan = fuxi_mm_rail_plan_get(&gMm.state, client_bit);
     if (plan < 0) return -EINVAL;
+    if (client_bit == FUXI_MM_CLIENT_CAMERA) gMm.cameraTop = true;
     if (plan == 0) return 0;
     const bool ok = ensureResourcesLocked() &&
                     sendActiveOneLocked(gMm.mxcAddr, gMm.mxcNom) &&
