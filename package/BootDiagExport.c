@@ -279,6 +279,27 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_prime, CTLTYPE_INT | CTLFLAG_RW | CTLF
 static const char d_pmu[] BDE_DC = "Performance counters of one thread: write its id and six events, read the sums";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_pmu, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_pmu, "A", d_pmu);
 
+extern volatile uint64_t fuxi_usb_pause_until __attribute__((weak_import));
+static int unixnu_usb_pause SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_usb_pause_until) return ENOTSUP;
+    const uint64_t now = mach_continuous_time(), until = fuxi_usb_pause_until;
+    uint64_t ns = 0;
+    if (until > now) absolutetime_to_nanoseconds(until - now, &ns);
+    int seconds = (int)(ns / 1000000000ull);
+    const int error = sysctl_handle_int(oidp, &seconds, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (seconds < 0 || seconds > 7200) return EINVAL;
+    uint64_t span = 0;
+    nanoseconds_to_absolutetime((uint64_t)seconds * 1000000000ull, &span);
+    fuxi_usb_pause_until = seconds ? now + span : 1;
+    return 0;
+}
+static const char d_usb_pause[] BDE_DC = "Seconds for which the phone runs on its battery with the cable in, at most 7200; ends at 15 %";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_usb_pause, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_usb_pause, "I", d_usb_pause);
+
 extern size_t fuxi_llcc_text(char *out, size_t capacity) __attribute__((weak_import));
 extern int fuxi_llcc_slice(unsigned slice, int on) __attribute__((weak_import));
 static int unixnu_llcc SYSCTL_HANDLER_ARGS {
