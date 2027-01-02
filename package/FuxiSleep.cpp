@@ -195,6 +195,7 @@ void fuxiSleepPrepare(void) {
     gWakeSource = FuxiWakeNone;
     const uint32_t after = secondsToWake();
     gRtcRc = after ? fuxi_rtc_alarm_arm(after + kRtcMargin) : 0;
+    for (unsigned tries = 0; gRtcRc && tries < 3; ++tries) gRtcRc = fuxi_rtc_alarm_arm(after + kRtcMargin);
     if (&sheng_bt_sleep_rx_mask) sheng_bt_sleep_rx_mask(1);
     gIpccEntered = gModemWake && &fuxi_ipcc_sleep_enter && fuxi_ipcc_sleep_enter();
     // A request still in an active or fast path TCS keeps the RSC from its low power sequence (rpmh-rsc.c rpmh_rsc_ctrlr_is_busy).
@@ -212,10 +213,11 @@ void fuxiSleepPrepare(void) {
 }
 
 // Asked by ArmCpu before the wait. The power key is taken by buttonsIrq until interrupts are masked: a press after the system decided
-// to sleep has left nothing pending and would be answered only by the next press.
+// to sleep has left nothing pending and would be answered only by the next press. Without the RTC alarm, a sleep that has a time to end at
+// would go on past it: the power state stops the core's own timer.
 int fuxiSleepPending(void) {
     const bool key = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE) != gPowerEdges;
-    if (!key && !gRscBusy) return 0;
+    if (!key && !gRscBusy && !gRtcRc) return 0;
     if (key) gWakeSource = FuxiWakePower;
     native_sleep_board_stats[9] = native_sleep_board_stats[9] + 1;
     return 1;
@@ -559,8 +561,8 @@ int testSleep(uint32_t stage) {
     gTestSleeps = armcpu_sleep_stats.entries - entries;
     if (rc) return rc;
     if (!gTestSleeps) return -35;                                      // the CPUs never waited
+    if (gRtcRc) return -36;                                            // no RTC alarm
     if (armcpu_sleep_stats.last_reason == ArmcpuWakePending) return -41;   // the power key was used, or the RSC was busy
-    if (gRtcRc) return -36;                                            // slept without the RTC alarm
     if (armcpu_sleep_stats.last_reason == ArmcpuWakeStorm) return -37;
     if (stage > 3 && armcpu_sleep_deep[ArmcpuDeepErrors] != errors) return -38;   // the firmware refused the state
     if (stage > 4 && (!&armcpu_sleep_osi_rc || armcpu_sleep_osi_rc != 0)) return -39;             // no OS-initiated mode: the core state was used
