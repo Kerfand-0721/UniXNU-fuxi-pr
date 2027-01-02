@@ -88,7 +88,7 @@ static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, 
 
 /* A lower LLCC or DDR vote goes out once the higher one was not asked for this long (window_ms of the bandwidth monitors, stock
  * vendor/bin/init.kernel.post_boot-kalama.sh). */
-#define FUXI_MEM_DOWN_HOLD_NS UINT64_C(40000000)
+#define FUXI_MEM_DOWN_HOLD_NS UINT64_C(60000000)
 
 /* No temperature reading (THERMAL_NONE of ThermalProbe.h). */
 #define FUXI_TEMP_NONE INT32_MIN

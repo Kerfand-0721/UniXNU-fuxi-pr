@@ -945,7 +945,7 @@ void governorThread(void *, wait_result_t) {
             curRecMask = heatMask;
             __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
         }
-        active = framing || touching || waking || launching || (!panelOff && (busy[1] >= 350 || busy[2] >= 350));
+        active = framing || touching || waking || launching || (!panelOff && (busy[1] >= 150 || busy[2] >= 150));
         fuxi_icc_retry();
         if (gMemVote.ddr) {
             lockMemBcm();
