@@ -1157,7 +1157,7 @@ extern "C" int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) 
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
-    unsigned mode = 0, capMHz = 0, minMHz = 0, boostEn = 0, memBcmEn = 1, skinLimit = 0;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, boostEn = 1, memBcmEn = 1, skinLimit = 0;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("cpufreq-min", &minMHz, sizeof(minMHz));
