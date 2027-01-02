@@ -287,6 +287,7 @@ struct Levels {
 };
 Levels gLevels[3];
 uint32_t gFloorKHz;
+uint32_t gMemFloor;          // for a measurement: 1 the L3, 2 LLCC and DDR, 3 all at their highest
 uint32_t gScrollHint = 1;
 uint64_t gClockSum[3][4];    // since the last read: us, us x MHz, busy us, busy us x MHz
 uint32_t gLastAwdlPanelOff = 0u;
@@ -815,6 +816,12 @@ void governorThread(void *, wait_result_t) {
             memWant.llcc_khz = FUXI_LAUNCH_LLCC_KHZ;
             memWant.ddr_khz = FUXI_LAUNCH_DDR_KHZ;
         }
+        const uint32_t memFloor = __atomic_load_n(&gMemFloor, __ATOMIC_RELAXED);
+        if (memFloor & 1) memWant.l3_khz = FUXI_LAUNCH_L3_KHZ;
+        if (memFloor & 2) {
+            memWant.llcc_khz = FUXI_LAUNCH_LLCC_KHZ;
+            memWant.ddr_khz = FUXI_LAUNCH_DDR_KHZ;
+        }
         snapshotBegin(t, ns, cpuBusy, rec.flags);
         ShengThermalBoostSnapshot latest = {};
         if (&sheng_thermal_boost_snapshot && sheng_thermal_boost_snapshot(&latest)) {
@@ -1114,6 +1121,14 @@ extern "C" int sheng_cpufreq_floor_control(int set, int value) {
     if (!set) return (int)(__atomic_load_n(&gFloorKHz, __ATOMIC_RELAXED) / 1000u);
     if (value < 0 || value > 4000) return -2;
     __atomic_store_n(&gFloorKHz, (uint32_t)value * 1000u, __ATOMIC_RELAXED);
+    return 0;
+}
+
+extern "C" int sheng_cpufreq_mem_floor_control(int set, int value) {
+    if (gMode < 4) return -1;
+    if (!set) return (int)__atomic_load_n(&gMemFloor, __ATOMIC_RELAXED);
+    if (value < 0 || value > 3) return -2;
+    __atomic_store_n(&gMemFloor, (uint32_t)value, __ATOMIC_RELAXED);
     return 0;
 }
 

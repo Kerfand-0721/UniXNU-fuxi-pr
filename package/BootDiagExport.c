@@ -692,6 +692,13 @@ static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &sheng_cpufreq_floor_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_floor_control) : ENOTSUP;
 }
+extern int sheng_cpufreq_mem_floor_control(int set, int value) __attribute__((weak_import));
+static int unixnu_mem_floor SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &sheng_cpufreq_mem_floor_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_mem_floor_control) : ENOTSUP;
+}
+static const char d_mem_floor[] BDE_DC = "Held at their highest for a measurement: 1 the L3, 2 LLCC and DDR, 3 all";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_mem_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_mem_floor, "I", d_mem_floor);
 extern int sheng_cpufreq_scroll_control(int set, int value) __attribute__((weak_import));
 static int unixnu_scroll_hint SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
