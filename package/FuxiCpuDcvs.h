@@ -72,14 +72,16 @@ enum { FUXI_DDR_SCALE_PCT = 25, FUXI_DDR_SCALE_FLOOR_KHZ = 1500000, FUXI_DDR_SCA
 static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, uint32_t cpu_khz)
 {
     uint32_t l3 = domain ? FUXI_MEMLAT(fuxi_memlat_l3_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_l3_silver, cpu_khz);
-    if (domain == 2u && cpu_khz >= 2054400u && l3 < 1804800u) l3 = 1804800u;
-    const uint32_t llcc = domain ? FUXI_MEMLAT(fuxi_memlat_llcc_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_llcc_silver, cpu_khz);
+    if (domain == 2u && cpu_khz >= 1800000u && l3 < 1804800u) l3 = 1804800u;
+    uint32_t llcc = domain ? FUXI_MEMLAT(fuxi_memlat_llcc_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_llcc_silver, cpu_khz);
+    if (domain == 2u && cpu_khz >= 1800000u && llcc < 1066000u) llcc = 1066000u;
     uint32_t scaled = cpu_khz;
     if (domain == 2u && cpu_khz > FUXI_DDR_SCALE_FLOOR_KHZ && cpu_khz < FUXI_DDR_SCALE_CEIL_KHZ) {
         scaled += cpu_khz / 100u * FUXI_DDR_SCALE_PCT;
         if (scaled > FUXI_DDR_SCALE_CEIL_KHZ) scaled = FUXI_DDR_SCALE_CEIL_KHZ;
     }
-    const uint32_t ddr = domain ? FUXI_MEMLAT(fuxi_memlat_ddr_gold, scaled) : FUXI_MEMLAT(fuxi_memlat_ddr_silver, scaled);
+    uint32_t ddr = domain ? FUXI_MEMLAT(fuxi_memlat_ddr_gold, scaled) : FUXI_MEMLAT(fuxi_memlat_ddr_silver, scaled);
+    if (domain == 2u && cpu_khz >= 1800000u && ddr < 4224000u) ddr = 4224000u;
     if (domain == 2u && cpu_khz > FUXI_DDRQOS_KHZ) r->ddr_qos = 1;
     if (l3 > r->l3_khz) r->l3_khz = l3;
     if (llcc > r->llcc_khz) r->llcc_khz = llcc;
@@ -88,7 +90,7 @@ static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, 
 
 /* A lower LLCC or DDR vote goes out once the higher one was not asked for this long (window_ms of the bandwidth monitors, stock
  * vendor/bin/init.kernel.post_boot-kalama.sh). */
-#define FUXI_MEM_DOWN_HOLD_NS UINT64_C(60000000)
+#define FUXI_MEM_DOWN_HOLD_NS UINT64_C(100000000)
 
 /* No temperature reading (THERMAL_NONE of ThermalProbe.h). */
 #define FUXI_TEMP_NONE INT32_MIN
@@ -245,10 +247,10 @@ static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t s
  * demand, so a CPU has the frequency for a task as soon as it runs there: fuxi_walt_task_khz with the demand the scheduler keeps
  * (fuxi-walt-demand.patch), next to the CPU's own demand by the same rule: the larger of the last window and the mean of the last
  * five ([src] walt.c update_history, WINDOW_STATS_MAX_RECENT_AVG, RAVG_HIST_SIZE 5). */
-enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 750 };
+enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 650 };
 /* [boot] scaling_min_freq and hispeed_freq (chip revision 2), cpufreq_walt.c DEFAULT_*_RTG_BOOST_FREQ. */
 static const uint32_t fuxi_walt_min_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 556800, 537600, 748800 };
-static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1689600, 1920000, 2476800 };
+static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1689600, 2188800, 2803200 };
 static const uint32_t fuxi_walt_rtg_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1000000, 768000, 0 };
 /* [perf] Id 0x1094 Type 120: the silver minimum while the display runs at 120 Hz. */
 enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
@@ -257,7 +259,7 @@ enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
  * (SCHED_UP_DOWN_MIGRATE 0x0023000A). The hint lasts until the list comes to rest. Nothing announces a scroll here: a touch starts one, and it goes
  * on while frames follow each other, for at most FUXI_SCROLL_MAX_MS after the last touch. */
 enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_TOUCH_L3_KHZ = 864000, FUXI_SCROLL_MAX_MS = 5000 };
-enum { FUXI_PRIME_UP = 72, FUXI_PRIME_DOWN = 60, FUXI_SCROLL_PRIME_UP = 0x23, FUXI_SCROLL_PRIME_DOWN = 0x0a };
+enum { FUXI_PRIME_UP = 50, FUXI_PRIME_DOWN = 35, FUXI_SCROLL_PRIME_UP = 0x23, FUXI_SCROLL_PRIME_DOWN = 0x0a };
 static const uint32_t fuxi_touch_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1228800, 1000000, 1000000 };
 static const uint32_t fuxi_scroll_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1100000, 1000000, 1000000 };
 /* [perf] Id 0x1081 Type 1, an app is launched: every CPU, L3, LLCC and DDR at their highest. */

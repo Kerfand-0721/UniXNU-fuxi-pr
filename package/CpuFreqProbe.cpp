@@ -547,7 +547,8 @@ volatile uint32_t gRaised[3];      // level written here since the last window, 
 // from there, and the loop would raise it only after a window in which the core was busy. The loop lowers it again.
 void raiseL3(uint32_t cpuKHz) {
     if (!gL3.va || gL3.voted < 0 || !gL3Levels.count) return;
-    const uint32_t khz = FUXI_MEMLAT(fuxi_memlat_l3_gold, cpuKHz);
+    uint32_t khz = FUXI_MEMLAT(fuxi_memlat_l3_gold, cpuKHz);
+    if (cpuKHz >= 1800000u && khz < 1804800u) khz = 1804800u;
     if (khz <= gL3.votedKHz) return;
     unsigned at = 0;
     while (at + 1 < gL3Levels.count && gL3Levels.khz[at] < khz) ++at;
@@ -561,7 +562,7 @@ void walt_raise(unsigned int cpu, uint32_t demand) {
     if (!limit || !w.va) return;
     const Levels &l = gLevels[d];
     const uint32_t task = fuxi_walt_task_khz(d, demand, l.khz[l.count - 1]);
-    unsigned want = levelFor(l, task + task / 4u);
+    unsigned want = levelFor(l, (d == 2u) ? (task + task / 2u) : (task + task / 4u));
     if (want > limit - 1u) want = limit - 1u;
     if (d == 2u) raiseL3(l.khz[want]);
     if (l.khz[want] <= w.votedKHz) return;
@@ -958,7 +959,7 @@ void governorThread(void *, wait_result_t) {
             curRecMask = heatMask;
             __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
         }
-        active = framing || touching || waking || launching || (!panelOff && (busy[1] >= 150 || busy[2] >= 150));
+        active = framing || touching || waking || launching || (!panelOff && (busy[1] >= 100 || busy[2] >= 100));
         fuxi_icc_retry();
         if (gMemVote.ddr) {
             lockMemBcm();
