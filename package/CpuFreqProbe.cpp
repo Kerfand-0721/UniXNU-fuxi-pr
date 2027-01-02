@@ -3,7 +3,7 @@
 //   1  read-only: report each domain's enable bit, current/requested level and its highest LUT entry
 //   2  additionally request that highest non-turbo level in domain 0 (the boot CPU's cluster)
 //   3  the same in every domain once it reads enabled, and the highest L3 level
-//   4  a governor for the domains (below); the L3, LLCC and DDR clocks are FuxiBusDcvs.cpp's
+//   4  a governor for the domains (below), and the L3, LLCC and DDR votes of FuxiCpuDcvs.h for the CPUs' effective frequencies
 // Optional `cpufreq-cap=<MHz>`: modes 3 and 4 stay at or below it (domains and L3).
 // Register layout is the qcom-cpufreq-hw "epss" data of the pinned mainline tree (reg_enable 0x0, reg_domain_state 0x20,
 // reg_dcvs_ctrl 0xb0, reg_freq_lut 0x100 with 4-byte rows, reg_perf_state 0x320, per-core perf_state rows +4*i for the
@@ -23,7 +23,7 @@
 // apart count as frames for 300 ms, in place of the stock related thread group. The XNU CPU numbers follow the DTS cpu order: cpus
 // 0-2 are the A510 cores (domain 0, the E cluster), cpus 3-6 the A715/A710 cores (domain 1), cpu 7 the X3 (domain 2).
 // `cpufreq-min=<MHz>` raises every domain's minimum, `cpufreq-boost=1` adds the one-core boost frequency, `cpufreq-skin=1` applies the
-// stock limits by case temperature, `cpufreq-mem-bcm=0` leaves the L3 at its highest level and LLCC and DDR without the CPUs' votes.
+// stock limits by case temperature, `cpufreq-mem-bcm=0` turns the LLCC and DDR votes off.
 // Throttle count: in a window where a domain's busiest CPU was at least half busy, its domain state (the frequency the hardware
 // runs, which also drops while the whole cluster idles) under 80 % of the vote counts as a throttled window, with the lowest seen.
 // Ramp count: over the last 10 s, per domain, the windows whose busiest CPU was at least 90 % busy (such a cluster is rarely all
@@ -42,7 +42,6 @@
 #include <string.h>
 #include "CpuFreqSnapshot.h"
 #include "FuxiCpuDcvs.h"
-#include "FuxiBusDcvsApi.h"
 #define FUXI_ICC_API
 #include "FuxiIcc.h"
 #include "ShengPowerPolicy.h"
@@ -127,6 +126,7 @@ Window gDomain[3], gL3;
 unsigned gMode;
 uint32_t gCapKHz;
 IOLock *gLock;
+IOLock *gMemBcmLock;
 
 struct L3Levels {
     unsigned count;
@@ -134,7 +134,6 @@ struct L3Levels {
     uint32_t khz[kLutEntries];
 };
 L3Levels gL3Levels;
-bool gL3Ready;               // gL3Levels is complete; the L3 is then written by FuxiBusDcvs.cpp alone
 
 uint32_t rd32(uintptr_t base, uint32_t reg) {return *reinterpret_cast<volatile uint32_t *>(base + reg);}
 void wr32(uintptr_t base, uint32_t reg, uint32_t value) {
@@ -225,6 +224,9 @@ void setL3Level(unsigned at) {
     gL3.votedKHz = gL3Levels.khz[at];
 }
 
+void lockMemBcm() { if (gMemBcmLock) IOLockLock(gMemBcmLock); }
+void unlockMemBcm() { if (gMemBcmLock) IOLockUnlock(gMemBcmLock); }
+
 uint32_t readPowerMode() {
     return sheng_power_read_mode();
 }
@@ -295,6 +297,15 @@ bool gSkinLimit = true;
 uint32_t gAppliedRecMask = kAllCpus;
 volatile uint32_t gWakeBoostSeq = 0;   // display-on events
 constexpr int32_t kThermalNone = THERMAL_NONE;
+
+// The LLCC and DDR clients of the memory latency tables (kalama.dtsi llcc_dcvs_sp and ddr_dcvs_sp: MASTER_APPSS_PROC to SLAVE_LLCC
+// and MASTER_LLCC to SLAVE_EBI1). dcvs_icc.c commit_icc_freq votes the frequency times qcom,bus-width as peak bandwidth.
+constexpr uint32_t kDdrBytes = 4, kLlccBytes = 16;
+struct MemVote {
+    struct fuxi_icc_path *ddr, *llcc, *qos;
+    uint32_t ddrKHz, llccKHz, ddrQos, sends, fails;
+};
+MemVote gMemVote;
 
 // Published independently of the diagnostic ring. Only the sampler touches EPSS; readers copy under gLock.
 struct DomainSnapshot {
@@ -428,17 +439,40 @@ void snapshotL3() {
 
 void snapshotMemBcm() {
     MemBcmSnapshot &s = gSnapshot.memBcm;
-    struct fuxi_bus_votes votes;
-    fuxi_bus_dcvs_votes(&votes);
     s.enabled = gMemBcmEnabled ? 1u : 0u;
-    s.ready = votes.ready;
-    s.ddrKHz = votes.ddr_khz;
-    s.llccKHz = votes.llcc_khz;
-    s.sends = votes.sends;
-    s.fails = votes.fails;
+    s.ready = gMemVote.ddr && gMemVote.llcc;
+    s.ddrKHz = gMemVote.ddrKHz;
+    s.llccKHz = gMemVote.llccKHz;
+    s.sends = gMemVote.sends;
+    s.fails = gMemVote.fails;
     (void)fuxi_icc_bcm("MC0", &s.mc0);
     (void)fuxi_icc_bcm("SH0", &s.sh0);
     (void)fuxi_icc_bcm("ACV", &s.acv);
+}
+
+void initMemVote() {
+    if (!gMemBcmEnabled || gMemVote.ddr) return;
+    gMemVote.ddr = fuxi_icc_get("memlat-ddr", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY);
+    gMemVote.llcc = fuxi_icc_get("memlat-llcc", FUXI_ICC_MASTER_APPSS_PROC, FUXI_ICC_SLAVE_LLCC, FUXI_ICC_TAG_ACTIVE_ONLY);
+    gMemVote.qos = fuxi_icc_get("memlat-ddrqos", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY | FUXI_ICC_TAG_PERF_MODE);
+}
+
+// The DDRQOS client (dcvs_icc.c): frequency 0 or 1 times bus width 1.
+void applyDdrQos(uint32_t on) {
+    if (on != gMemVote.ddrQos && !fuxi_icc_set_bw(gMemVote.qos, 0, on)) gMemVote.ddrQos = on;
+}
+
+// The CPUs' request for the DDR and LLCC frequency; 0 drops it.
+bool applyMemVote(uint32_t ddrKHz, uint32_t llccKHz) {
+    bool ok = true;
+    if (ddrKHz != gMemVote.ddrKHz) {
+        if (!fuxi_icc_set_bw(gMemVote.ddr, 0, ddrKHz * kDdrBytes)) gMemVote.ddrKHz = ddrKHz; else ok = false;
+    }
+    if (llccKHz != gMemVote.llccKHz) {
+        if (!fuxi_icc_set_bw(gMemVote.llcc, 0, llccKHz * kLlccBytes)) gMemVote.llccKHz = llccKHz; else ok = false;
+    }
+    ++(ok ? gMemVote.sends : gMemVote.fails);
+    return ok;
 }
 
 // The lowest level at or above a frequency (cpufreq RELATION_L), the highest when all are below; and the highest at or below one.
@@ -509,6 +543,16 @@ void setLevel(unsigned d, unsigned at) {
 // window's limit; the next window decides anew from the same demand. Runs in the scheduler, so no lock: gRaised carries the level to the loop.
 volatile uint32_t gLimitAt[3];     // the last window's highest level, plus one; 0 while the loop does not run
 volatile uint32_t gRaised[3];      // level written here since the last window, plus one
+// The L3 goes up together with the prime core, to the level of the memory latency table for that frequency: the code of an app's frame comes
+// from there, and the loop would raise it only after a window in which the core was busy. The loop lowers it again.
+void raiseL3(uint32_t cpuKHz) {
+    if (!gL3.va || gL3.voted < 0 || !gL3Levels.count) return;
+    const uint32_t khz = FUXI_MEMLAT(fuxi_memlat_l3_gold, cpuKHz);
+    if (khz <= gL3.votedKHz) return;
+    unsigned at = 0;
+    while (at + 1 < gL3Levels.count && gL3Levels.khz[at] < khz) ++at;
+    setL3Level(at);
+}
 void walt_raise(unsigned int cpu, uint32_t demand) {
     if (cpu >= kCpus) return;
     const unsigned d = (unsigned)kCpuDomain[cpu];
@@ -519,6 +563,7 @@ void walt_raise(unsigned int cpu, uint32_t demand) {
     const uint32_t task = fuxi_walt_task_khz(d, demand, l.khz[l.count - 1]);
     unsigned want = levelFor(l, task + task / 4u);
     if (want > limit - 1u) want = limit - 1u;
+    if (d == 2u) raiseL3(l.khz[want]);
     if (l.khz[want] <= w.votedKHz) return;
     wr32(w.va, kRegPerfState, l.index[want]);
     if (rd32(w.va, kRegDcvsCtrl) & 1)
@@ -555,7 +600,6 @@ uint32_t minKHz(unsigned d, bool panelOff) {
 void quiesceForSleep() {
     if (gMode < 2 || !gLock) return;
     for (unsigned d = 0; d < 3; ++d) __atomic_store_n(&gLimitAt[d], 0u, __ATOMIC_RELEASE);
-    fuxi_bus_dcvs_sleep(true);
     IOLockLock(gLock);
     for (unsigned d = 0; d < 3; ++d) {
         Window &w = gDomain[d];
@@ -578,8 +622,16 @@ void quiesceForSleep() {
         }
         snapshotL3();
     }
-    snapshotMemBcm();
     IOLockUnlock(gLock);
+    if (gMemVote.ddr) {
+        lockMemBcm();
+        applyDdrQos(0);
+        if (gMemVote.ddrKHz || gMemVote.llccKHz) (void)applyMemVote(0, 0);
+        unlockMemBcm();
+        IOLockLock(gLock);
+        snapshotMemBcm();
+        IOLockUnlock(gLock);
+    }
     const bool armInitDone = (&armcpu_cpu_init_completed != nullptr &&
         __atomic_load_n(&armcpu_cpu_init_completed, __ATOMIC_ACQUIRE) != 0);
     if (__atomic_load_n(&gAppliedRecMask, __ATOMIC_ACQUIRE) != kAllCpus &&
@@ -593,7 +645,7 @@ void governorThread(void *, wait_result_t) {
     uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time();
     for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
     unsigned cur[3] = {};
-    bool ready[3] = {};
+    bool ready[3] = {}, l3Ready = false;
     fuxi_walt_cpu walt[kCpus] = {};
     uint64_t touchAbs = 0, touchEnd = 0, wakeAbs = 0, wakeEnd = 0, frameAbs = 0, frameEnd = 0, scrollAbs = 0, scrollEnd = 0;
     bool scrolling = false;
@@ -629,6 +681,7 @@ void governorThread(void *, wait_result_t) {
     uint32_t full[3] = {}, late[3] = {};
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
     bool active = false, wasSleeping = false;
+    uint64_t memDownNs = 0, memQosNs = 0;
     ShengThermalBoostSnapshot tsnap = {};
     bool haveTsnap = false;
     fuxi_skin_state skinSt = {};
@@ -651,7 +704,7 @@ void governorThread(void *, wait_result_t) {
             for (unsigned d = 0; d < 3; ++d)
                 if (ready[d]) cur[d] = findLevelAtForVoted(gLevels[d], gDomain[d].voted);
             IOLockUnlock(gLock);
-            fuxi_bus_dcvs_sleep(false);
+            memDownNs = 0;
             curRecMask = __atomic_load_n(&gAppliedRecMask, __ATOMIC_ACQUIRE);
             haveSubmit = false;
             submits = gpuSubmitCount();
@@ -743,8 +796,9 @@ void governorThread(void *, wait_result_t) {
         rec.abs = t;
         rec.flags = (touching ? 1 : 0) | (framing ? 2 : 0);
         IOLockLock(gLock);
-        // What the window's load asks of its domain: the busy share at the frequency the domain was voted.
+        // What the window's load asks of its domain and of the memory: the busy share at the frequency the domain was voted.
         uint32_t domainKHz[3] = {};
+        fuxi_mem_request memWant = {};
         uint64_t goldLoad = 0;
         for (unsigned c = 0; c < kCpus; ++c) {
             const unsigned d = (unsigned)kCpuDomain[c];
@@ -761,11 +815,24 @@ void governorThread(void *, wait_result_t) {
                 fresh ? fuxi_walt_task_khz(d, fresh, gLevels[d].khz[gLevels[d].count - 1]) : 0u);
             if (d == 1u && ready[d]) goldLoad += (uint64_t)ranKHz * cpuBusy[c] / 1000u;
             if (next > domainKHz[d]) domainKHz[d] = next;
+            fuxi_memlat_add(&memWant, d, (uint32_t)((uint64_t)ranKHz * cpuBusy[c] / 1000u));
         }
         // Above 80 % of what its four cores can do the gold domain may send work to the prime core (walt_lb.c, 1280 / 1024).
         if (&sheng_walt_gold_overloaded && ready[1])
             __atomic_store_n(&sheng_walt_gold_overloaded, goldLoad * 1280u >= (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * kDomainCpus[1] * 1024u ? 1u : 0u,
                              __ATOMIC_RELAXED);
+        if (scrolling && memWant.l3_khz < FUXI_TOUCH_L3_KHZ) memWant.l3_khz = FUXI_TOUCH_L3_KHZ;
+        if (launching) {
+            memWant.l3_khz = FUXI_LAUNCH_L3_KHZ;
+            memWant.llcc_khz = FUXI_LAUNCH_LLCC_KHZ;
+            memWant.ddr_khz = FUXI_LAUNCH_DDR_KHZ;
+        }
+        const uint32_t memFloor = __atomic_load_n(&gMemFloor, __ATOMIC_RELAXED);
+        if (memFloor & 1) memWant.l3_khz = FUXI_LAUNCH_L3_KHZ;
+        if (memFloor & 2) {
+            memWant.llcc_khz = FUXI_LAUNCH_LLCC_KHZ;
+            memWant.ddr_khz = FUXI_LAUNCH_DDR_KHZ;
+        }
         snapshotBegin(t, ns, cpuBusy, rec.flags);
         ShengThermalBoostSnapshot latest = {};
         if (&sheng_thermal_boost_snapshot && sheng_thermal_boost_snapshot(&latest)) {
@@ -849,10 +916,15 @@ void governorThread(void *, wait_result_t) {
             rec.busy_pm[d] = (uint16_t)busy[d];
         }
         if (gL3.va && gMode >= 3 && (rd32(gL3.va, kRegEnable) & 1)) {
-            if (!gL3Ready) {
+            if (!l3Ready) {
                 buildL3Levels();
-                __atomic_store_n(&gL3Ready, gL3Levels.count != 0, __ATOMIC_RELEASE);
-                if (!gL3Ready && gL3.voted < 0) voteL3();
+                l3Ready = gL3Levels.count != 0;
+                if (!l3Ready && gL3.voted < 0) voteL3();
+            }
+            if (l3Ready) {
+                unsigned wantL3 = 0;
+                while (wantL3 + 1 < gL3Levels.count && gL3Levels.khz[wantL3] < memWant.l3_khz) ++wantL3;
+                if (gL3.voted != (int)gL3Levels.index[wantL3]) setL3Level(wantL3);
             }
         }
         snapshotL3();
@@ -874,9 +946,27 @@ void governorThread(void *, wait_result_t) {
             __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
         }
         active = framing || touching || waking || launching || (!panelOff && (busy[1] >= 350 || busy[2] >= 350));
-        // The stock hints on L3, LLCC and DDR: drag while the finger moves, scroll while the list goes on without it, launch.
-        const uint32_t hints = (launching ? (uint32_t)FUXI_HINT_LAUNCH : 0u) | (touching ? (uint32_t)FUXI_HINT_DRAG : scrolling ? (uint32_t)FUXI_HINT_SCROLL : 0u);
-        fuxi_bus_dcvs_poll(panelOff, hints, __atomic_load_n(&gMemFloor, __ATOMIC_RELAXED), ddrHotSt.hot != 0);
+        fuxi_icc_retry();
+        if (gMemVote.ddr) {
+            lockMemBcm();
+            // With the panel off the lowest rows are dropped to no vote, as the stock kernel's sleep set does (dcvs_fp.c).
+            uint32_t ddr = panelOff && memWant.ddr_khz <= FUXI_DDR_MIN_KHZ ? 0u : memWant.ddr_khz;
+            const uint32_t llcc = panelOff && memWant.llcc_khz <= FUXI_LLCC_MIN_KHZ ? 0u : memWant.llcc_khz;
+            if (ddrHotSt.hot && ddr < FUXI_DDR_HOT_KHZ) ddr = FUXI_DDR_HOT_KHZ;
+            const uint32_t ddrUp = ddr > gMemVote.ddrKHz ? ddr : gMemVote.ddrKHz;
+            const uint32_t llccUp = llcc > gMemVote.llccKHz ? llcc : gMemVote.llccKHz;
+            const bool lower = ddr < gMemVote.ddrKHz || llcc < gMemVote.llccKHz;
+            if (memWant.ddr_qos) applyDdrQos(1);
+            memQosNs = memWant.ddr_qos ? 0 : memQosNs + ns;
+            if (gMemVote.ddrQos && memQosNs >= FUXI_MEM_DOWN_HOLD_NS) applyDdrQos(0);
+            memDownNs = lower ? memDownNs + ns : 0;
+            if (lower && memDownNs >= FUXI_MEM_DOWN_HOLD_NS) {
+                if (applyMemVote(ddr, llcc)) memDownNs = 0;
+            } else if (ddrUp != gMemVote.ddrKHz || llccUp != gMemVote.llccKHz) {
+                (void)applyMemVote(ddrUp, llccUp);
+            }
+            unlockMemBcm();
+        }
         if (native_cpufreq_rec *ring = native_cpufreq_ring) {
             const uint32_t n = __atomic_fetch_add(&native_cpufreq_count, 1u, __ATOMIC_RELAXED);
             ring[n & (kCpuFreqRing - 1)] = rec;
@@ -1024,15 +1114,6 @@ extern "C" void fuxi_cpufreq_wake(void) {
     }
 }
 
-// dcvs_epss.c commit_epss_l3.
-extern "C" bool fuxi_cpufreq_l3_commit(uint32_t khz) {
-    if (!__atomic_load_n(&gL3Ready, __ATOMIC_ACQUIRE)) return false;
-    unsigned at = 0;
-    while (at + 1 < gL3Levels.count && gL3Levels.khz[at] < khz) ++at;
-    if (gL3.voted != (int)gL3Levels.index[at]) setL3Level(at);
-    return true;
-}
-
 extern "C" void sheng_cpufreq_sleep_quiesce(void) {
     quiesceForSleep();
 }
@@ -1094,6 +1175,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     if (!mode) return;
     gLock = IOLockAlloc();
     if (!gLock) return;
+    gMemBcmLock = IOLockAlloc();
     __atomic_store_n(&gAppliedRecMask, kAllCpus, __ATOMIC_RELEASE);
     for (unsigned d = 0; d < SHENG_CPUFREQ_LUT_DOMAINS; ++d)
         gRawLutSnapshot.domain[d].duplicate_frequency_index = SHENG_CPUFREQ_LUT_NO_DUPLICATE_INDEX;
@@ -1101,11 +1183,11 @@ extern "C" void sheng_cpufreq_probe(void) {
     gCapKHz = capMHz * 1000;
     for (unsigned d = 0; d < 3; ++d) mapWindow(gDomain[d], kDomainBase[d]);
     mapWindow(gL3, kL3Base);
+    if (mode >= 4) initMemVote();
     gMode = mode;
     sheng_cpufreq_poll();
     __atomic_store_n(&gSnapshotLock, gLock, __ATOMIC_RELEASE);
     if (mode >= 4) {
-        if (gMemBcmEnabled) fuxi_bus_dcvs_start();
         thread_t thread = nullptr;
         if (kernel_thread_start(governorThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     }

@@ -207,25 +207,6 @@ static int unixnu_icc SYSCTL_HANDLER_ARGS {
     return error;
 }
 
-extern size_t fuxi_bus_dcvs_text(char *out, size_t capacity) __attribute__((weak_import));
-static int unixnu_bus_dcvs SYSCTL_HANDLER_ARGS {
-#pragma unused(oidp, arg1, arg2)
-    enum {kTextBytes = 6144};
-    if (!&fuxi_bus_dcvs_text) return ENOTSUP;
-    if (!req->oldptr) {
-        req->oldidx = kTextBytes;
-        return 0;
-    }
-    char *text = (char *)IOMallocData(kTextBytes);
-    if (!text) return ENOMEM;
-    const size_t bytes = fuxi_bus_dcvs_text(text, kTextBytes);
-    const int error = bytes ? SYSCTL_OUT(req, text, bytes) : ENXIO;
-    IOFreeData(text, kTextBytes);
-    return error;
-}
-static const char d_bus_dcvs[] BDE_DC = "L3, LLCC and DDR clocks: votes per source, measured bandwidth, cache misses per CPU";
-SYSCTL_PROC(_kern, OID_AUTO, unixnu_bus_dcvs, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_bus_dcvs, "A", d_bus_dcvs);
-
 extern int fuxi_icc_enable_client(const char *client, int enable) __attribute__((weak_import));
 static int unixnu_icc_client SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
@@ -246,8 +227,7 @@ static const char d_icc[] BDE_DC = "Bus bandwidth clients and the votes of the b
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_icc, "A", d_icc);
 
 /* The performance counters of one thread (XNU sched_prim.c sheng_pmu_switch). "<thread id> <event 1> ... <event 6>" starts a count, "0"
- * ends it; reading gives one line per kind of core that the thread ran on: time in ns, cycles, the six events. An
- * event that finds no counter of its own reads 0: FuxiBusDcvs.cpp takes the last two or three of each core. */
+ * ends it; reading gives one line per kind of core that the thread ran on: time in ns, cycles, the six events. */
 extern volatile uint64_t sheng_pmu_thread __attribute__((weak_import)), sheng_pmu_sum[3][8];
 extern volatile uint32_t sheng_pmu_event[6];
 static int unixnu_pmu SYSCTL_HANDLER_ARGS {

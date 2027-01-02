@@ -5,7 +5,6 @@
 //   icc-rpmh.c drivers/interconnect/qcom/icc-rpmh.c     buckets, keepalive votes of the boot phase, end of the boot phase
 //   voter.c    drivers/interconnect/qcom/bcm-voter.c    votes per bus clock manager, order, commit and wait bits, sleep and wake sets
 //   rpmh.c, rsc.c  drivers/soc/qcom/rpmh.c, rpmh-rsc.c  transfers and the sleep and wake TCSs
-//   dcvs_fp.c  drivers/soc/qcom/dcvs/dcvs_fp.c          the fast path of the memory latency votes: MC4 and SH5 through TCS 7
 // The topology is FuxiIccKalama.h. gIccLock stands for both icc_lock and the voter's lock: there is one voter, so every commit
 // happens inside a call that holds icc_lock.
 //
@@ -93,12 +92,6 @@ Set gWakeSet, gSleepSet;
 bool gDirty;                               // the sleep and wake TCSs do not hold gSleepSet and gWakeSet
 bool gCommitting, gStale;                  // inside commitBcms; a manager is marked stale
 struct {uint32_t commits, batches, failures, timeouts, lastUs, maxUs, flushes;} gStats;
-
-// kalama.dtsi dcvs_fp: qcom,ddr-bcm-name and qcom,llcc-bcm-name, managers of their own next to MC0 and SH0 for the same clocks.
-struct FastBcm {uint32_t addr, unit, width, data;} gFast[2];
-bool gFastOn;
-struct {uint32_t sends, busy;} gFastStats;
-constexpr uint32_t kFastCommand = 0x60000000;              // BCM_TCS_CMD(1, 1, 0, 0): commit and valid
 }
 
 struct fuxi_icc_path {
@@ -163,15 +156,6 @@ template <typename Done> bool waitFor(Done done) {
     return done();
 }
 
-// __tcs_set_trigger
-void setTrigger(unsigned tcs) {
-    const uint32_t control = tcsReg(tcs, gLayout.control), value = readTcs(control) & ~kAmcTrigger;
-    writeTcs(control, value);
-    writeTcs(control, value & ~kAmcEnable);
-    writeTcs(control, kAmcEnable);
-    writeTcs(control, kAmcEnable | kAmcTrigger);
-}
-
 // rpmh_rsc_send_data and tcs_tx_done for one batch, with TCS 2 held by the caller.
 int sendActive(const Command *commands, unsigned count) {
     if (!waitFor([] {return tcsIdle(kActiveTcs);})) {++gStats.timeouts; return -EBUSY;}
@@ -182,7 +166,12 @@ int sendActive(const Command *commands, unsigned count) {
     // The stock driver leaves this register alone; the other drivers of TCS 2 set bits in it (QcomRpmh.c).
     writeTcs(tcsReg(kActiveTcs, gLayout.wait_for_cmpl), 0);
     writeCommands(kActiveTcs, 0, commands, count);
-    setTrigger(kActiveTcs);
+    // __tcs_set_trigger
+    uint32_t value = readTcs(control) & ~kAmcTrigger;
+    writeTcs(control, value);
+    writeTcs(control, value & ~kAmcEnable);
+    writeTcs(control, kAmcEnable);
+    writeTcs(control, kAmcEnable | kAmcTrigger);
     IODelay(10);                           // the status registers still show the previous transfer right after the trigger
     const bool done = waitFor([&] {return transferDone(commands, count);});
     writeTcs(tcsReg(kActiveTcs, gLayout.cmd_enable), 0);
@@ -207,26 +196,21 @@ int writeActive(const Set &set) {
     return 0;
 }
 
-// find_slots and rpmh_rsc_write_ctrl_data: a batch stays inside one TCS. After the batches come the two commands of the fast path's
-// managers with this data (dcvs_fp.c qcom_dcvs_fp_probe: no vote while the cluster is off, the lowest one after it).
-int writeSet(const Set &set, unsigned firstTcs, uint32_t fastVote) {
+// find_slots and rpmh_rsc_write_ctrl_data: a batch stays inside one TCS.
+int writeSet(const Set &set, unsigned firstTcs) {
     uint32_t used[kTcssPerSet] = {};
-    auto place = [&](const Command *commands, unsigned count) {
-        const uint32_t mask = (1u << count) - 1;
-        for (unsigned t = 0; t < kTcssPerSet; ++t)
-            for (unsigned slot = 0; slot + count <= gCommandsPerTcs; ++slot) {
+    const Command *next = set.commands;
+    for (const uint8_t *n = set.batch; *n; next += *n++) {
+        const uint32_t mask = (1u << *n) - 1;
+        bool placed = false;
+        for (unsigned t = 0; t < kTcssPerSet && !placed; ++t)
+            for (unsigned slot = 0; slot + *n <= gCommandsPerTcs && !placed; ++slot) {
                 if (used[t] & mask << slot) continue;
                 used[t] |= mask << slot;
-                writeCommands(firstTcs + t, slot, commands, count);
-                return true;
+                writeCommands(firstTcs + t, slot, next, *n);
+                placed = true;
             }
-        return false;
-    };
-    const Command *next = set.commands;
-    for (const uint8_t *n = set.batch; *n; next += *n++) if (!place(next, *n)) return -ENOMEM;
-    for (const FastBcm &bcm : gFast) {
-        const Command command = {bcm.addr, kFastCommand | fastVote, false};
-        if (gFastOn && !place(&command, 1)) return -ENOMEM;
+        if (!placed) return -ENOMEM;
     }
     return 0;
 }
@@ -490,11 +474,6 @@ bool probe() {
             if (readBcmDb(db, fuxi_icc_bcms[b].name, gBcm[b])) found = true;
             else printf("[fuxi-icc] %s is not in the command DB\n", fuxi_icc_bcms[b].name);
         }
-        static const char kFastNames[2][4] FUXI_ICC_RO_CONST = {"MC4", "SH5"};
-        for (unsigned i = 0; i < 2; ++i) {
-            Bcm bcm = {};
-            if (readBcmDb(db, kFastNames[i], bcm)) gFast[i] = {bcm.addr, bcm.unit / 1000, bcm.width, kFastCommand};     // populate_bcm_data
-        }
     }
     if (dbMap) dbMap->release();
     if (db) IOFreeData(db, kCmdDbSize);
@@ -686,39 +665,6 @@ extern "C" void fuxi_icc_retry(void) {
     commitBcms();
 }
 
-// dcvs_fp.c qcom_dcvs_fp_probe, rpmh-rsc.c rpmh_rsc_init_fast_path: the two commands stay in TCS 7, an update changes their data only.
-extern "C" int fuxi_icc_fast_path_init(void) {
-    IccGuard guard;
-    if (!guard.lock || !probe() || !gFast[0].addr || !gFast[0].unit || !gFast[1].addr || !gFast[1].unit) return -ENODEV;
-    if (gFastOn) return 0;
-    AppsSmmuLock tcsOwner;                 // RSC_DRV_IRQ_ENABLE is shared with the other TCSs
-    if (!tcsOwner.ready()) return -EBUSY;
-    if (!tcsIdle(kFastPathTcs)) return -EBUSY;
-    writeTcs(0, readTcs(0) & ~(1u << kFastPathTcs));
-    writeTcs(tcsReg(kFastPathTcs, gLayout.cmd_enable), 0);
-    const Command commands[2] = {{gFast[0].addr, kFastCommand, false}, {gFast[1].addr, kFastCommand, false}};
-    writeCommands(kFastPathTcs, 0, commands, 2);
-    gDirty = true;                         // the sleep and wake sets get their two commands
-    __atomic_store_n(&gFastOn, true, __ATOMIC_RELEASE);
-    return 0;
-}
-
-// ddrllcc_fp_commit and rpmh_rsc_update_fast_path. Sends and returns; one caller at a time.
-extern "C" int fuxi_icc_fast_path(uint32_t ddr_khz, uint32_t llcc_khz, uint32_t mask) {
-    if (!__atomic_load_n(&gFastOn, __ATOMIC_ACQUIRE)) return -ENODEV;
-    for (unsigned tries = 5; !tcsIdle(kFastPathTcs); IODelay(1))
-        if (!--tries) {++gFastStats.busy; return -EBUSY;}
-    const uint32_t khz[2] = {ddr_khz, llcc_khz};
-    for (unsigned i = 0; i < 2; ++i) {
-        if (!(mask & 1u << i)) continue;
-        gFast[i].data = kFastCommand | (khz[i] * gFast[i].width / gFast[i].unit & kVoteMask);
-        writeTcs(tcsReg(kFastPathTcs, gLayout.cmd_stride * i) + gLayout.cmd_data, gFast[i].data);
-    }
-    setTrigger(kFastPathTcs);
-    ++gFastStats.sends;
-    return 0;
-}
-
 // rpmh_rsc_pd_cb: rpmh_rsc_ctrlr_is_busy, then _rpmh_flush with rpmh_rsc_invalidate, the batches in the order they were cached. A
 // thread stopped inside commitBcms counts as a running transfer (rpmh_flush: a taken cache_lock).
 extern "C" int fuxi_icc_flush_sleep_sets(void) {
@@ -728,8 +674,8 @@ extern "C" int fuxi_icc_flush_sleep_sets(void) {
     if (!tcsIdle(kFastPathTcs)) return -EBUSY;
     if (!gDirty) return 0;
     for (unsigned t = kFirstSleepTcs; t < kFirstSleepTcs + 2 * kTcssPerSet; ++t) writeTcs(tcsReg(t, gLayout.cmd_enable), 0);
-    int error = writeSet(gWakeSet, kFirstWakeTcs, 1);
-    if (!error) error = writeSet(gSleepSet, kFirstSleepTcs, 0);
+    int error = writeSet(gWakeSet, kFirstWakeTcs);
+    if (!error) error = writeSet(gSleepSet, kFirstSleepTcs);
     if (error) return error;
     gDirty = false;
     ++gStats.flushes;
@@ -764,10 +710,6 @@ extern "C" size_t fuxi_icc_text(char *out, size_t capacity) {
     static const char kBcm[] FUXI_ICC_RO_CONST = "bcm %s addr=%#x unit=%u width=%u vcd=%u active=%u,%u wake=%u,%u sleep=%u,%u stale=%u\n";
     size_t n = (size_t)snprintf(out, capacity, kHead, gOn, gInit, gCommandsPerTcs, gStats.commits, gStats.batches, gStats.failures,
                                 gStats.timeouts, gStats.lastUs, gStats.maxUs, gStats.flushes, !gDirty);
-    static const char kFast[] FUXI_ICC_RO_CONST = "fast on=%u mc4=%u sh5=%u unit=%u,%u width=%u,%u sends=%u busy=%u\n";
-    if (n < capacity)
-        n += (size_t)snprintf(out + n, capacity - n, kFast, gFastOn, gFast[0].data & kVoteMask, gFast[1].data & kVoteMask, gFast[0].unit,
-                              gFast[1].unit, gFast[0].width, gFast[1].width, gFastStats.sends, gFastStats.busy);
     for (const fuxi_icc_path &path : gPath)
         if (path.hops && n < capacity)
             n += (size_t)snprintf(out + n, capacity - n, kClient, path.client, path.src, path.dst, path.request[0].tag,
