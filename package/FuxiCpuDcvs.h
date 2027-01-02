@@ -117,12 +117,12 @@ static const struct fuxi_skin_step fuxi_skin_silver[] FUXI_DCVS_RO_CONST = {
     { 45000, 43000, 1459200 }, { 48000, 46000, 1113600 },
 };
 static const struct fuxi_skin_step fuxi_skin_gold[] FUXI_DCVS_RO_CONST = {
-    { 39000, 37000, 1920000 }, { 41000, 39000, 1651200 }, { 42000, 41000, 1286400 },
+    { 41000, 39000, 2323200 }, { 42000, 41000, 1651200 },
     { 43000, 42000, 1171200 }, { 45000, 44000, 1056000 }, { 46000, 45000, 940800 }, { 47000, 46000, 844800 },
     { 48000, 47000, 729600 }, { 50000, 48000, 614400 },
 };
 static const struct fuxi_skin_step fuxi_skin_prime[] FUXI_DCVS_RO_CONST = {
-    { 39000, 37000, 1843200 }, { 41000, 39000, 1593600 }, { 42000, 41000, 1248000 },
+    { 41000, 39000, 2227200 }, { 42000, 41000, 1593600 },
     { 43000, 42000, 1132800 }, { 45000, 44000, 1132800 }, { 46000, 45000, 998400 }, { 47000, 46000, 864000 },
     { 48000, 47000, 729600 }, { 50000, 48000, 729600 },
 };
@@ -250,7 +250,7 @@ static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t s
 enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 650 };
 /* [boot] scaling_min_freq and hispeed_freq (chip revision 2), cpufreq_walt.c DEFAULT_*_RTG_BOOST_FREQ. */
 static const uint32_t fuxi_walt_min_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 556800, 537600, 748800 };
-static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1689600, 2188800, 2803200 };
+static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 2016000, 2188800, 2803200 };
 static const uint32_t fuxi_walt_rtg_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1000000, 768000, 0 };
 /* [perf] Id 0x1094 Type 120: the silver minimum while the display runs at 120 Hz. */
 enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
@@ -309,7 +309,7 @@ static inline uint32_t fuxi_walt_demand(struct fuxi_walt_cpu *c, uint32_t busy_p
 static inline uint32_t fuxi_walt_next_khz(unsigned domain, uint32_t demand_khz, uint32_t busy_pm, int rtg_active, int early, uint32_t new_khz)
 {
     if (early) demand_khz += (uint32_t)((uint64_t)demand_khz * FUXI_WALT_ED_BOOST_PCT / 100u);   /* a thread has run for 9.5 ms */
-    uint32_t khz = (domain > 0u && busy_pm >= 900u) ? (demand_khz + demand_khz / 2u) : (demand_khz + demand_khz / 4u);
+    uint32_t khz = (busy_pm >= 850u) ? (demand_khz + demand_khz / 2u) : (demand_khz + demand_khz / 4u);
     if (busy_pm >= FUXI_WALT_HISPEED_LOAD_PM && khz < fuxi_walt_hispeed_khz[domain]) khz = fuxi_walt_hispeed_khz[domain];
     if (busy_pm >= FUXI_WALT_HISPEED_LOAD_PM && new_khz && new_khz >= (uint32_t)((uint64_t)demand_khz * FUXI_WALT_NEW_LOAD_PCT / 100u))
         return UINT32_MAX;                                                                       /* mostly new threads: their need is unknown */

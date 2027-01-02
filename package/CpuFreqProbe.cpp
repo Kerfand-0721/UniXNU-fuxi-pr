@@ -562,7 +562,7 @@ void walt_raise(unsigned int cpu, uint32_t demand) {
     if (!limit || !w.va) return;
     const Levels &l = gLevels[d];
     const uint32_t task = fuxi_walt_task_khz(d, demand, l.khz[l.count - 1]);
-    unsigned want = levelFor(l, (d == 2u) ? (task + task / 2u) : (task + task / 4u));
+    unsigned want = levelFor(l, (d == 2u || demand >= 600u) ? (task + task / 2u) : (task + task / 4u));
     if (want > limit - 1u) want = limit - 1u;
     if (d == 2u) raiseL3(l.khz[want]);
     if (l.khz[want] <= w.votedKHz) return;
@@ -821,11 +821,15 @@ void governorThread(void *, wait_result_t) {
             if (next > domainKHz[d]) domainKHz[d] = next;
             fuxi_memlat_add(&memWant, d, (uint32_t)((uint64_t)ranKHz * cpuBusy[c] / 1000u));
         }
-        // Above 60 % of Gold capacity or >= 2 hot Gold cores, allow Gold to spill work onto Prime X3 immediately.
+        // CPUMT-50-R1..R5: Multi-core Gold-overload spill, Silver/Gold instant barrier-sync peak, and >=3-core bandwidth voting.
         if (&sheng_walt_gold_overloaded && ready[1])
-            __atomic_store_n(&sheng_walt_gold_overloaded, (d1HotCores >= 2u || goldLoad * 1706u >= (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * kDomainCpus[1] * 1024u) ? 1u : 0u,
+            __atomic_store_n(&sheng_walt_gold_overloaded, ((d1HotCores >= 1u && activeCores >= 3u) || d1HotCores >= 2u || goldLoad * 2048u >= (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * kDomainCpus[1] * 1024u) ? 1u : 0u,
                              __ATOMIC_RELAXED);
-        if (!panelOff && activeCores >= 4u) {
+        if (!panelOff && activeCores >= 3u) {
+            if (activeCores >= 5u && ready[0] && domainKHz[0] < gLevels[0].khz[gLevels[0].count - 1])
+                domainKHz[0] = gLevels[0].khz[gLevels[0].count - 1];
+            if (d1HotCores >= 2u && ready[1] && domainKHz[1] < gLevels[1].khz[gLevels[1].count - 1])
+                domainKHz[1] = gLevels[1].khz[gLevels[1].count - 1];
             for (unsigned d = 0; d < 2u; ++d)
                 if (busy[d] >= 500u && domainKHz[d] && domainKHz[d] < UINT32_MAX - domainKHz[d] / 6u)
                     domainKHz[d] += domainKHz[d] / 6u;
@@ -899,7 +903,7 @@ void governorThread(void *, wait_result_t) {
             }
             // The limits: low power mode, the case temperature, the DDR temperature, and shared VDD_APC1 LMh anti-clipping.
             unsigned maxAt = l.count - 1;
-            if (d == 2u && l.hasBoost && l.count >= 2 && d1HotCores >= 2u && maxAt > l.count - 2) maxAt = l.count - 2;
+            if (d == 2u && l.hasBoost && l.count >= 2 && d1HotCores >= 3u && maxAt > l.count - 2) maxAt = l.count - 2;
             if (policy.max_khz[d]) maxAt = levelUnder(l, policy.max_khz[d]);
             if (skinKHz[d]) {const unsigned at = levelUnder(l, skinKHz[d]); if (at < maxAt) maxAt = at;}
             if (d > 0 && ddrHotSt.steps) {
