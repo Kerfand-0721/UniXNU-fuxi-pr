@@ -54,6 +54,12 @@ int fuxi_icc_enable(struct fuxi_icc_path *path, int enable) FUXI_ICC_API;
 /* Drops the request and frees the path. */
 void fuxi_icc_put(struct fuxi_icc_path *path) FUXI_ICC_API;
 
+/* The fast path of the memory latency votes (dcvs_fp.c): one vote each for the DDR (mask bit 0) and the LLCC (bit 1) through managers of their
+ * own, MC4 and SH5, sent without waiting for an answer. Init returns 0 once the path can be used; it may sleep. The vote itself does not
+ * sleep and takes no lock: one caller at a time. -EBUSY when the last transfer is still under way after 5 us. */
+int fuxi_icc_fast_path_init(void) FUXI_ICC_API;
+int fuxi_icc_fast_path(uint32_t ddr_khz, uint32_t llcc_khz, uint32_t mask) FUXI_ICC_API;
+
 /* Sets up the framework, the clients of the drivers that keep one vote while they run (FuxiIcc.cpp fixedClients) and ends the
  * boot phase. */
 void fuxi_icc_start(void) FUXI_ICC_API;
