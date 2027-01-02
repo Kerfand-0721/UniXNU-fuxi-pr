@@ -66,12 +66,13 @@ struct fuxi_mem_request { uint32_t l3_khz, llcc_khz, ddr_khz, ddr_qos; };
  * calculate_mon_sampling_freq raises the effective frequency by up to that share, the more the fewer instructions run per miss; without that
  * count the whole share applies.
  * DDRQOS prime-latfloor ([dt] kalama-v2.dtsi, ipm_ceil 25000): above 2054.4 MHz the memory controller serves the CPU with low latency. */
-enum { FUXI_DDR_SCALE_PCT = 25, FUXI_DDR_SCALE_FLOOR_KHZ = 1500000, FUXI_DDR_SCALE_CEIL_KHZ = 2726000, FUXI_DDRQOS_KHZ = 2054400 };
+enum { FUXI_DDR_SCALE_PCT = 25, FUXI_DDR_SCALE_FLOOR_KHZ = 1500000, FUXI_DDR_SCALE_CEIL_KHZ = 3398400, FUXI_DDRQOS_KHZ = 1500000 };
 
 /* Raise the request to what one CPU of the domain asks for at this effective frequency. */
 static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, uint32_t cpu_khz)
 {
-    const uint32_t l3 = domain ? FUXI_MEMLAT(fuxi_memlat_l3_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_l3_silver, cpu_khz);
+    uint32_t l3 = domain ? FUXI_MEMLAT(fuxi_memlat_l3_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_l3_silver, cpu_khz);
+    if (domain == 2u && cpu_khz >= 2054400u && l3 < 1804800u) l3 = 1804800u;
     const uint32_t llcc = domain ? FUXI_MEMLAT(fuxi_memlat_llcc_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_llcc_silver, cpu_khz);
     uint32_t scaled = cpu_khz;
     if (domain == 2u && cpu_khz > FUXI_DDR_SCALE_FLOOR_KHZ && cpu_khz < FUXI_DDR_SCALE_CEIL_KHZ) {
