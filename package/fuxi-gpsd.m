@@ -38,7 +38,7 @@ enum { kPvtm = 1, kStopCompleted = 20, kStartCompleted = 22 };                  
 enum { kSuccess = 1, kUnavailable = 8, kFailed = 9 };                                   /* proto.gnss.Result */
 enum { kRegEvents = 0x21, kLocStart = 0x22, kLocStop = 0x23, kPositionReport = 0x24, kLocInjectTime = 0x38, kLocInjectPosition = 0x39, kLocLock = 0x3a, kLocMode = 0x4a };
 enum { kRequestFlag = 0, kResponseFlag = 2, kIndicationFlag = 4 };                                    /* QMI message flags */
-enum { kMaskPosition = 1, kPeriodic = 1, kAccuracyHigh = 3, kIntermediateOff = 2, kStandalone = 4, kLockNone = 1, kSessionSuccess = 0,
+enum { kMaskPosition = 1, kPeriodic = 1, kAccuracyHigh = 3, kIntermediateOff = 2, kStandalone = 4, kLockNone = 1, kFrameworkClient = 1, kNoAltitudeAssumed = 2, kSessionSuccess = 0,
     kOneSigma = 63 /* percent; LocApiV02Adapter.cpp injectPosition */ };
 
 static os_log_t gLog;
@@ -200,26 +200,37 @@ static void position(const uint8_t *p, const uint8_t *end)
 }
 
 /* ---- the session ---- */
+/* The events this client takes. Without its name and the type of the system's own client the modem treats it as a third party: it refuses the
+ * registration, and its sessions as locked (loc_api_v02_client.cpp locClientRegisterEventMask). */
+static bool registerEvents(uint64_t mask)
+{
+    struct buf events = {.n = 0};
+    tlv64(&events, 0x01, mask);
+    tlv(&events, 0x10, "MHAL", 4);
+    tlv32(&events, 0x11, kFrameworkClient);
+    tlv8(&events, 0x12, 0);
+    return qmi(kRegEvents, &events);
+}
 static bool begin(void)
 {
-    struct buf lock = {.n = 0}, mode = {.n = 0}, events = {.n = 0}, start = {.n = 0};
+    struct buf lock = {.n = 0}, mode = {.n = 0}, start = {.n = 0};
     tlv32(&lock, 0x01, kLockNone);          /* as GnssAdapter::enableCommand: the modem keeps the lock Android left */
     tlv32(&mode, 0x01, kStandalone);
-    tlv64(&events, 0x01, kMaskPosition);
     tlv8(&start, 0x01, FUXI_GNSS_SESSION);
     tlv32(&start, 0x10, kPeriodic);
     tlv32(&start, 0x11, kAccuracyHigh);
     tlv32(&start, 0x12, kIntermediateOff);
     tlv32(&start, 0x13, 1000);
-    return qmi(kLocLock, &lock) && qmi(kLocMode, &mode) && qmi(kRegEvents, &events) && qmi(kLocStart, &start);
+    tlv32(&start, 0x15, kNoAltitudeAssumed);
+    tlv32(&start, 0x16, 1000);
+    return qmi(kLocLock, &lock) && registerEvents(kMaskPosition) && qmi(kLocMode, &mode) && qmi(kLocStart, &start);
 }
 static bool end(void)
 {
-    struct buf events = {.n = 0}, stop = {.n = 0};
+    struct buf stop = {.n = 0};
     tlv8(&stop, 0x01, FUXI_GNSS_SESSION);
-    tlv64(&events, 0x01, 0);
     const bool sent = qmi(kLocStop, &stop);
-    return qmi(kRegEvents, &events) && sent;
+    return registerEvents(0) && sent;
 }
 /* locationd's clock is the system's; how well it is known comes with the request (2, ns). */
 static void injectTime(const struct field *body)
