@@ -248,7 +248,7 @@ static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t s
 enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 750 };
 /* [boot] scaling_min_freq and hispeed_freq (chip revision 2), cpufreq_walt.c DEFAULT_*_RTG_BOOST_FREQ. */
 static const uint32_t fuxi_walt_min_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 556800, 537600, 748800 };
-static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1267200, 1920000, 2476800 };
+static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1689600, 1920000, 2476800 };
 static const uint32_t fuxi_walt_rtg_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1000000, 768000, 0 };
 /* [perf] Id 0x1094 Type 120: the silver minimum while the display runs at 120 Hz. */
 enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };

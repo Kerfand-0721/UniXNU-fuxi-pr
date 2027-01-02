@@ -824,6 +824,11 @@ void governorThread(void *, wait_result_t) {
         if (&sheng_walt_gold_overloaded && ready[1])
             __atomic_store_n(&sheng_walt_gold_overloaded, (d1HotCores >= 2u || goldLoad * 1706u >= (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * kDomainCpus[1] * 1024u) ? 1u : 0u,
                              __ATOMIC_RELAXED);
+        if (!panelOff && activeCores >= 4u) {
+            for (unsigned d = 0; d < 2u; ++d)
+                if (busy[d] >= 500u && domainKHz[d] && domainKHz[d] < UINT32_MAX - domainKHz[d] / 6u)
+                    domainKHz[d] += domainKHz[d] / 6u;
+        }
         if (scrolling && memWant.l3_khz < FUXI_TOUCH_L3_KHZ) memWant.l3_khz = FUXI_TOUCH_L3_KHZ;
         if (launching) {
             memWant.l3_khz = FUXI_LAUNCH_L3_KHZ;
