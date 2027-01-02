@@ -302,6 +302,7 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_usb_pause, CTLTYPE_INT | CTLFLAG_RW | CTLFLA
 
 extern size_t fuxi_llcc_text(char *out, size_t capacity) __attribute__((weak_import));
 extern int fuxi_llcc_slice(unsigned slice, int on) __attribute__((weak_import));
+extern int fuxi_llcc_steps(unsigned steps) __attribute__((weak_import));
 static int unixnu_llcc SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     enum { kBytes = 8192 };
@@ -313,6 +314,7 @@ static int unixnu_llcc SYSCTL_HANDLER_ARGS {
         const int error = sysctl_handle_string(oidp, text, sizeof text, req);
         if (error) return error;
         char *end = NULL;
+        if (!strncmp(text, "do=", 3)) return fuxi_llcc_steps((unsigned)strtouq(text + 3, NULL, 0)) ? EIO : 0;
         const unsigned slice = (unsigned)strtouq(text, &end, 10);
         if (end == text || *end != '=') return EINVAL;
         return fuxi_llcc_slice(slice, end[1] == '1') ? EIO : 0;

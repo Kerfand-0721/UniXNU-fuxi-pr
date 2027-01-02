@@ -16,6 +16,7 @@
 extern "C" {
 void fuxi_llcc_start(void);
 int fuxi_llcc_slice(unsigned slice, int on);
+int fuxi_llcc_steps(unsigned steps);
 size_t fuxi_llcc_text(char *out, size_t capacity);
 }
 
@@ -74,6 +75,7 @@ IOMemoryMap *gMap;
 IOLock *gLock;
 uint32_t gBefore[kSlices][4];      // attributes 0 to 2 and the status as the boot loader left them
 int gError = -ENODEV;
+uint32_t gBanks;
 
 volatile uint32_t &reg(uint32_t offset) {return *reinterpret_cast<volatile uint32_t *>(gMap->getVirtualAddress() + offset);}
 void write(uint32_t offset, uint32_t value) {
@@ -97,47 +99,68 @@ int switchSlice(unsigned slice, bool on) {
     write(clear(slice), 1);
     return done ? 0 : -ETIMEDOUT;
 }
+
+// The steps of qcom_llcc_cfg_program, one bit each, so that a measurement can run them one by one.
+enum {StepFlags = 1, StepCpuSize = 2, StepSizes = 4, StepCpuOn = 8, StepOthersOn = 16};
+int runSteps(unsigned steps) {
+    int result = 0;
+    if (steps & StepFlags) {
+        write(kWriteScidEnable, kWriteScid);
+        write(kWriteScidCacheable, kWriteScidCache);
+        write(kDisableCapAlloc, kNoCapAlloc);
+        for (uint32_t offset : kAlgorithm) write(offset, 0);
+    }
+    for (const Slice &s : slices) {
+        const bool cpu = s.id == 1;
+        if (steps & (cpu ? StepCpuSize : StepSizes)) {
+            const uint32_t lines = (uint32_t)s.kb * 1024u / gBanks / 64u;
+            write(attr1(s.id), lines << 16 | (uint32_t)s.priority << 4 | (uint32_t)s.fixedSize << 3 | s.mode);
+            write(attr0(s.id), 0);
+            write(attr2(s.id), s.ways);
+        }
+        if (!(steps & (cpu ? StepCpuOn : StepOthersOn)) || !(kActivateOnInit & 1u << s.id)) continue;
+        if (const int error = switchSlice(s.id, true)) {
+            result = error;
+            IOLog("[fuxi-llcc] slice %u: error %d\n", s.id, error);
+        }
+    }
+    return result;
+}
 }
 
 extern "C" void fuxi_llcc_start(void) {
     if (gMap) return;
-    unsigned enabled = 1;
-    PE_parse_boot_argn("fuxi-llcc", &enabled, sizeof enabled);
-    if (!enabled) return;
+    unsigned steps = 0;
+    PE_parse_boot_argn("fuxi-llcc", &steps, sizeof steps);
     IODeviceMemory *memory = IODeviceMemory::withRange(kBase, kStatus0Bytes);
     IOMemoryMap *first = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
     if (memory) memory->release();
-    const uint32_t banks = first ? *reinterpret_cast<volatile uint32_t *>(first->getVirtualAddress() + kStatus0) >> 28 : 0;
+    gBanks = first ? *reinterpret_cast<volatile uint32_t *>(first->getVirtualAddress() + kStatus0) >> 28 : 0;
     if (first) first->release();
     gLock = IOLockAlloc();
     memory = IODeviceMemory::withRange(kBroadcast, kBroadcastBytes);
-    if (banks && gLock) gMap = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (gBanks && gLock) gMap = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     if (memory) memory->release();
     if (!gMap) {
-        IOLog("[fuxi-llcc] not set up, %u banks\n", banks);
+        IOLog("[fuxi-llcc] not set up, %u banks\n", gBanks);
         return;
     }
-    gError = 0;
-    write(kWriteScidEnable, kWriteScid);
-    write(kWriteScidCacheable, kWriteScidCache);
-    write(kDisableCapAlloc, kNoCapAlloc);
-    for (uint32_t offset : kAlgorithm) write(offset, 0);
     for (unsigned i = 0; i < kSlices; ++i) {
-        const Slice &s = slices[i];
-        gBefore[i][0] = reg(attr0(s.id));
-        gBefore[i][1] = reg(attr1(s.id));
-        gBefore[i][2] = reg(attr2(s.id));
-        gBefore[i][3] = reg(status(s.id));
-        const uint32_t lines = (uint32_t)s.kb * 1024u / banks / 64u;
-        write(attr1(s.id), lines << 16 | (uint32_t)s.priority << 4 | (uint32_t)s.fixedSize << 3 | s.mode);
-        write(attr0(s.id), 0);
-        write(attr2(s.id), s.ways);
-        if (!(kActivateOnInit & 1u << s.id)) continue;
-        if (const int error = switchSlice(s.id, true)) {
-            gError = error;
-            IOLog("[fuxi-llcc] slice %u: error %d\n", s.id, error);
-        }
+        const unsigned s = slices[i].id;
+        gBefore[i][0] = reg(attr0(s));
+        gBefore[i][1] = reg(attr1(s));
+        gBefore[i][2] = reg(attr2(s));
+        gBefore[i][3] = reg(status(s));
     }
+    gError = runSteps(steps);
+}
+
+extern "C" int fuxi_llcc_steps(unsigned steps) {
+    if (!gMap) return -ENODEV;
+    IOLockLock(gLock);
+    const int error = runSteps(steps);
+    IOLockUnlock(gLock);
+    return error;
 }
 
 extern "C" int fuxi_llcc_slice(unsigned slice, int on) {
@@ -150,7 +173,12 @@ extern "C" int fuxi_llcc_slice(unsigned slice, int on) {
 
 extern "C" size_t fuxi_llcc_text(char *out, size_t capacity) {
     if (!out || !capacity) return 0;
-    size_t n = (size_t)scnprintf(out, capacity, "error=%d\n", gError);
+    size_t n = (size_t)scnprintf(out, capacity, "error=%d banks=%u\n", gError, gBanks);
+    if (gMap) {
+        n += (size_t)scnprintf(out + n, capacity - n, "wrsc=%#x cacheable=%#x discap=%#x algo", reg(kWriteScidEnable), reg(kWriteScidCacheable), reg(kDisableCapAlloc));
+        for (uint32_t offset : kAlgorithm) n += (size_t)scnprintf(out + n, capacity - n, " %#x", reg(offset));
+        n += (size_t)scnprintf(out + n, capacity - n, "\n");
+    }
     for (unsigned i = 0; gMap && i < kSlices; ++i) {
         const unsigned s = slices[i].id;
         n += (size_t)scnprintf(out + n, capacity - n, "slice %u kb=%u before=%#x,%#x,%#x status=%#x now=%#x,%#x,%#x status=%#x\n", s, slices[i].kb,
