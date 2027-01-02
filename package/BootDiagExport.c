@@ -279,6 +279,37 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_prime, CTLTYPE_INT | CTLFLAG_RW | CTLF
 static const char d_pmu[] BDE_DC = "Performance counters of one thread: write its id and six events, read the sums";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_pmu, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_pmu, "A", d_pmu);
 
+extern size_t fuxi_llcc_text(char *out, size_t capacity) __attribute__((weak_import));
+extern int fuxi_llcc_slice(unsigned slice, int on) __attribute__((weak_import));
+static int unixnu_llcc SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    enum { kBytes = 8192 };
+    if (!&fuxi_llcc_text) return ENOTSUP;
+    if (req->newptr) {
+        char text[8] = "";
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+        const int error = sysctl_handle_string(oidp, text, sizeof text, req);
+        if (error) return error;
+        char *end = NULL;
+        const unsigned slice = (unsigned)strtouq(text, &end, 10);
+        if (end == text || *end != '=') return EINVAL;
+        return fuxi_llcc_slice(slice, end[1] == '1') ? EIO : 0;
+    }
+    if (!req->oldptr) {
+        req->oldidx = kBytes;
+        return 0;
+    }
+    char *text = IOMallocData(kBytes);
+    if (!text) return ENOMEM;
+    const size_t bytes = fuxi_llcc_text(text, kBytes);
+    const int error = bytes ? SYSCTL_OUT(req, text, bytes) : ENXIO;
+    IOFreeData(text, kBytes);
+    return error;
+}
+static const char d_llcc[] BDE_DC = "Slices of the system level cache; <slice>=0 or 1 switches one of the always active ones";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_llcc, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_llcc, "A", d_llcc);
+
 extern size_t fuxi_mm_rail_text(char *out, size_t capacity) __attribute__((weak_import));
 static int unixnu_mm SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
