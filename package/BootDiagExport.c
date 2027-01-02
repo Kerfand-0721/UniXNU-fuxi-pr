@@ -262,6 +262,20 @@ static int unixnu_pmu SYSCTL_HANDLER_ARGS {
     sheng_pmu_thread = v[0];
     return 0;
 }
+extern uint32_t sheng_walt_frame_prime __attribute__((weak_import));
+static int unixnu_frame_prime SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&sheng_walt_frame_prime) return ENOTSUP;
+    int value = (int)sheng_walt_frame_prime;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    sheng_walt_frame_prime = value != 0;
+    return 0;
+}
+static const char d_frame_prime[] BDE_DC = "Threads that build an app's frames run on the prime core";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_prime, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_frame_prime, "I", d_frame_prime);
 static const char d_pmu[] BDE_DC = "Performance counters of one thread: write its id and six events, read the sums";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_pmu, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_pmu, "A", d_pmu);
 
