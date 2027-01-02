@@ -132,7 +132,7 @@ int runSteps(unsigned steps) {
 
 extern "C" void fuxi_llcc_start(void) {
     if (gMap) return;
-    unsigned steps = 0;
+    unsigned steps = StepFlags | StepCpuSize | StepCpuOn;      // the CPUs' part; fuxi-llcc=0 leaves everything alone
     PE_parse_boot_argn("fuxi-llcc", &steps, sizeof steps);
     IODeviceMemory *memory = IODeviceMemory::withRange(kBase, kStatus0Bytes);
     IOMemoryMap *first = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
