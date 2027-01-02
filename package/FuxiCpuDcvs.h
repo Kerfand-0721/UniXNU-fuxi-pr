@@ -244,10 +244,10 @@ static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t s
  * demand, so a CPU has the frequency for a task as soon as it runs there: fuxi_walt_task_khz with the demand the scheduler keeps
  * (fuxi-walt-demand.patch), next to the CPU's own demand by the same rule: the larger of the last window and the mean of the last
  * five ([src] walt.c update_history, WINDOW_STATS_MAX_RECENT_AVG, RAVG_HIST_SIZE 5). */
-enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 900 };
+enum { FUXI_WALT_HIST = 5, FUXI_WALT_HISPEED_LOAD_PM = 750 };
 /* [boot] scaling_min_freq and hispeed_freq (chip revision 2), cpufreq_walt.c DEFAULT_*_RTG_BOOST_FREQ. */
 static const uint32_t fuxi_walt_min_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 556800, 537600, 748800 };
-static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1267200, 1555200, 1728000 };
+static const uint32_t fuxi_walt_hispeed_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1267200, 1920000, 2476800 };
 static const uint32_t fuxi_walt_rtg_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1000000, 768000, 0 };
 /* [perf] Id 0x1094 Type 120: the silver minimum while the display runs at 120 Hz. */
 enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
@@ -256,7 +256,7 @@ enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
  * (SCHED_UP_DOWN_MIGRATE 0x0023000A). The hint lasts until the list comes to rest. Nothing announces a scroll here: a touch starts one, and it goes
  * on while frames follow each other, for at most FUXI_SCROLL_MAX_MS after the last touch. */
 enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_TOUCH_L3_KHZ = 864000, FUXI_SCROLL_MAX_MS = 5000 };
-enum { FUXI_PRIME_UP = 95, FUXI_PRIME_DOWN = 85, FUXI_SCROLL_PRIME_UP = 0x23, FUXI_SCROLL_PRIME_DOWN = 0x0a };
+enum { FUXI_PRIME_UP = 72, FUXI_PRIME_DOWN = 60, FUXI_SCROLL_PRIME_UP = 0x23, FUXI_SCROLL_PRIME_DOWN = 0x0a };
 static const uint32_t fuxi_touch_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1228800, 1000000, 1000000 };
 static const uint32_t fuxi_scroll_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1100000, 1000000, 1000000 };
 /* [perf] Id 0x1081 Type 1, an app is launched: every CPU, L3, LLCC and DDR at their highest. */
@@ -306,7 +306,7 @@ static inline uint32_t fuxi_walt_demand(struct fuxi_walt_cpu *c, uint32_t busy_p
 static inline uint32_t fuxi_walt_next_khz(unsigned domain, uint32_t demand_khz, uint32_t busy_pm, int rtg_active, int early, uint32_t new_khz)
 {
     if (early) demand_khz += (uint32_t)((uint64_t)demand_khz * FUXI_WALT_ED_BOOST_PCT / 100u);   /* a thread has run for 9.5 ms */
-    uint32_t khz = demand_khz + demand_khz / 4u;
+    uint32_t khz = (domain > 0u && busy_pm >= 900u) ? (demand_khz + demand_khz / 2u) : (demand_khz + demand_khz / 4u);
     if (busy_pm >= FUXI_WALT_HISPEED_LOAD_PM && khz < fuxi_walt_hispeed_khz[domain]) khz = fuxi_walt_hispeed_khz[domain];
     if (busy_pm >= FUXI_WALT_HISPEED_LOAD_PM && new_khz && new_khz >= (uint32_t)((uint64_t)demand_khz * FUXI_WALT_NEW_LOAD_PCT / 100u))
         return UINT32_MAX;                                                                       /* mostly new threads: their need is unknown */
