@@ -820,9 +820,9 @@ void governorThread(void *, wait_result_t) {
             if (next > domainKHz[d]) domainKHz[d] = next;
             fuxi_memlat_add(&memWant, d, (uint32_t)((uint64_t)ranKHz * cpuBusy[c] / 1000u));
         }
-        // Above 80 % of what its four cores can do the gold domain may send work to the prime core (walt_lb.c, 1280 / 1024).
+        // Above 60 % of Gold capacity or >= 2 hot Gold cores, allow Gold to spill work onto Prime X3 immediately.
         if (&sheng_walt_gold_overloaded && ready[1])
-            __atomic_store_n(&sheng_walt_gold_overloaded, goldLoad * 1280u >= (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * kDomainCpus[1] * 1024u ? 1u : 0u,
+            __atomic_store_n(&sheng_walt_gold_overloaded, (d1HotCores >= 2u || goldLoad * 1706u >= (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * kDomainCpus[1] * 1024u) ? 1u : 0u,
                              __ATOMIC_RELAXED);
         if (scrolling && memWant.l3_khz < FUXI_TOUCH_L3_KHZ) memWant.l3_khz = FUXI_TOUCH_L3_KHZ;
         if (launching) {
