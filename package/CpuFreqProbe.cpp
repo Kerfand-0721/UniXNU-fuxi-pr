@@ -548,7 +548,10 @@ volatile uint32_t gRaised[3];      // level written here since the last window, 
 void raiseL3(uint32_t cpuKHz) {
     if (!gL3.va || gL3.voted < 0 || !gL3Levels.count) return;
     const uint32_t khz = FUXI_MEMLAT(fuxi_memlat_l3_gold, cpuKHz);
-    if (khz > gL3.votedKHz) setL3Level(levelFor(gL3Levels, khz));
+    if (khz <= gL3.votedKHz) return;
+    unsigned at = 0;
+    while (at + 1 < gL3Levels.count && gL3Levels.khz[at] < khz) ++at;
+    setL3Level(at);
 }
 void walt_raise(unsigned int cpu, uint32_t demand) {
     if (cpu >= kCpus) return;
