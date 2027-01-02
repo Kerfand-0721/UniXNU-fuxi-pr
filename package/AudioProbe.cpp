@@ -562,6 +562,9 @@ void readAmpStatus() {
     }
     native_audio_stats[7] = locked;
     native_audio_stats[8] = errors;
+    IOLog("[fuxi-audio] amps pll-lock=0x%x errors=0x%x status1=0x%x/0x%x status3=0x%x/0x%x bus=%s\n", (unsigned)locked, (unsigned)errors,
+          native_audio_amps[0][2], native_audio_amps[1][2], native_audio_amps[0][3], native_audio_amps[1][3],
+          gAudio.amps.dai_mode == QCOM_CS35L41_DAI_TDM_4X32_24BIT_48K ? "tdm" : "i2s");
 }
 
 // The amplifiers' interrupt lines are level signals: a latched error keeps the output in safe mode until it is released.
